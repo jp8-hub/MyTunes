@@ -1,0 +1,45 @@
+import SwiftUI
+
+/// "My style": the learned preferences as exact numbers, which the user can
+/// change at any time, or relearn from 3 new test photos.
+struct StyleView: View {
+    @EnvironmentObject private var store: ProfileStore
+    @State private var confirmRedo = false
+
+    var body: some View {
+        Form {
+            Section {
+                Text("These are the values MyTune learned from your test photos. Every new photo starts with them. Change any value here and it applies to all your next photos.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(EditGroup.allCases) { group in
+                Section {
+                    ForEach(group.features) { feature in
+                        FeatureRow(feature: feature, setting: binding(for: feature))
+                    }
+                } header: {
+                    Label(group.title, systemImage: group.systemImage)
+                }
+            }
+            Section {
+                Button("Redo the 3-photo setup") { confirmRedo = true }
+            } footer: {
+                Text("Edit 3 new test photos and MyTune learns your style again.")
+            }
+        }
+        .navigationTitle("My style")
+        .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
+            Button("Redo setup", role: .destructive) { store.reset() }
+        }
+    }
+
+    private func binding(for feature: EditFeature) -> Binding<FeatureSetting> {
+        Binding(get: { (store.profile ?? .starter)[feature] },
+                set: { newValue in
+                    var profile = store.profile ?? .starter
+                    profile[feature] = newValue
+                    store.profile = profile
+                })
+    }
+}

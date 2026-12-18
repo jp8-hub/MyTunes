@@ -5,7 +5,8 @@ An iPhone app that learns how you like your photos edited and then does it for y
 1. **Setup:** edit 3 test photos the way you like them (face, body, background). The app learns your style.
 2. **Auto-edit:** every new photo gets your style straight away. Face, Body and Background can each be switched off.
 3. **Touch-ups:** change any edit by hand, tap objects to erase them, and hold the photo to compare with the original.
-4. **Suggest:** in the Background tab, tap "Suggest a background idea" to get a lighting and background tip you can apply with one tap.
+4. **My style:** see the learned values as exact numbers (for example "Slim nose -20") and change them any time, or redo the 3-photo setup.
+5. **Suggest:** in the Background tab, tap "Suggest a background idea" to get a lighting and background tip you can apply with one tap.
 
 Everything runs on the phone (Apple's Vision and Core Image). No photo leaves the device and there are no per-photo AI costs.
 On iPhones with Apple Intelligence (iOS 26+), the suggestion text is written by Apple's on-device AI. Other iPhones get a built-in tip.

@@ -7,7 +7,6 @@ struct HomeView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var session: EditSession?
     @State private var isLoading = false
-    @State private var confirmRedo = false
 
     var body: some View {
         NavigationStack {
@@ -31,15 +30,18 @@ struct HomeView: View {
                 }
 
                 Section {
-                    Button("Redo the 3-photo setup", role: .destructive) { confirmRedo = true }
+                    NavigationLink {
+                        StyleView()
+                    } label: {
+                        Label("My style", systemImage: "slider.horizontal.3")
+                    }
+                } footer: {
+                    Text("See and change the exact values MyTune learned, or redo the 3-photo setup.")
                 }
             }
             .navigationTitle("MyTune")
             .navigationDestination(item: $session) { session in
                 PhotoResultView(session: session)
-            }
-            .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
-                Button("Redo setup", role: .destructive) { store.reset() }
             }
         }
         .onChange(of: pickerItem) { _, item in

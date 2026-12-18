@@ -113,14 +113,9 @@ struct EditorView: View {
     }
 
     private func featureRow(_ feature: EditFeature) -> some View {
-        let setting = Binding(get: { session.recipe[feature] },
-                              set: { session.recipe[feature] = $0 })
-        return VStack(alignment: .leading, spacing: 4) {
-            Toggle(feature.title, isOn: setting.enabled)
-            if setting.wrappedValue.enabled && !feature.isSwitchOnly {
-                Slider(value: setting.amount, in: feature.range)
-            }
-        }
+        FeatureRow(feature: feature,
+                   setting: Binding(get: { session.recipe[feature] },
+                                    set: { session.recipe[feature] = $0 }))
     }
 
     // MARK: AI suggestion (only when asked)

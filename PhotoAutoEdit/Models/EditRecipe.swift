@@ -72,6 +72,17 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    /// Edits that make something smaller are shown as negative numbers (for example "Slim nose -20").
+    var displaySign: Double {
+        switch self {
+        case .slimFace, .slimNose, .slimWaist: return -1
+        default: return 1
+        }
+    }
+
+    /// The strength as a whole number from -100 to 100, the way it is shown to the user.
+    func displayValue(_ amount: Double) -> Int { Int((amount * 100 * displaySign).rounded()) }
+
     /// Features that are just on/off, with no strength slider.
     var isSwitchOnly: Bool { self == .straighten || self == .removePeople }
 
