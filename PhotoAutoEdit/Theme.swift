@@ -5,6 +5,10 @@ import UIKit
 enum Theme {
     /// Near-black, used for text accents and controls (the app's accent colour).
     static let ink = Color(red: 0x1C / 255, green: 0x1B / 255, blue: 0x1D / 255)
+    /// Muted grey for quiet text like the tagline (#645E62).
+    static let muted = Color(red: 0x64 / 255, green: 0x5E / 255, blue: 0x62 / 255)
+    /// The app's line: you can still change the edits on every photo afterwards.
+    static let tagline = "Every photo, in your tune."
     /// Blush pink for the main actions and highlights.
     static let blush = Color(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255)
     /// Soft pink for gentle backgrounds.

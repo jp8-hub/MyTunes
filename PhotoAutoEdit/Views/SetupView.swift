@@ -74,6 +74,11 @@ struct SetupView: View {
             Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(Theme.blush)
             Text(finished.isEmpty ? "Create your MyTune" : "Great, next one")
                 .font(.title.bold())
+            if finished.isEmpty {
+                Text(Theme.tagline)
+                    .font(.title3)
+                    .foregroundStyle(Theme.muted)
+            }
             Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your MyTune automatically.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)

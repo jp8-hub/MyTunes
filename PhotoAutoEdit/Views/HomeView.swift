@@ -22,6 +22,12 @@ struct HomeView: View {
                 if let profile = store.profile {
                     Section {
                         MyTuneCard(profile: profile)
+                    } header: {
+                        Text(Theme.tagline)
+                            .font(.title3)
+                            .foregroundStyle(Theme.muted)
+                            .textCase(nil)
+                            .padding(.bottom, 4)
                     }
                 }
 
