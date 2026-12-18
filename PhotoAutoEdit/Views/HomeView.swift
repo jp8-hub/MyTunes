@@ -77,6 +77,7 @@ struct HomeView: View {
             let recipe = store.recipeForNewPhoto()
             Task {
                 session = await EditSession.load(from: item, recipe: recipe, isAutoEdit: true)
+                session?.habits = store.habits
                 isLoading = false
                 pickerItem = nil
             }
@@ -145,6 +146,7 @@ struct PhotoResultView: View {
 
     /// After saving or sharing: if the user changed MyTune's edits, ask whether to keep learning from them.
     private func offerToRemember() {
+        if let record = session.takeHabitRecord() { store.record(record) }
         guard store.profile != nil, !session.changesFromMyTune.isEmpty else { return }
         // Let the alert or share sheet finish closing first.
         Task {

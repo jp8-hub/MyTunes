@@ -27,7 +27,6 @@ struct EditorView: View {
     /// The brush stroke being drawn right now (normalized, bottom-left origin).
     @State private var currentStroke: [CGPoint] = []
     @State private var suggestion: BackgroundSuggestion?
-    @State private var isSuggesting = false
     /// Tools swiped away: only the photo, full size.
     @State private var toolsHidden = false
     /// Pinch zoom and pan of the photo (1 = whole photo fits).
@@ -507,7 +506,7 @@ struct EditorView: View {
                                     set: { session.recipe[feature] = $0 }))
     }
 
-    // MARK: AI suggestion (only when asked)
+    // MARK: Suggestion from the user's habits
 
     @ViewBuilder
     private var suggestionArea: some View {
@@ -529,17 +528,13 @@ struct EditorView: View {
             }
             .padding()
             .background(Theme.soft.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-        } else {
+        } else if session.habitSuggestion != nil {
+            // Only once MyTune has seen the same habit in 3 or more photos.
             Button {
-                isSuggesting = true
-                Task {
-                    suggestion = await session.suggestBackground()
-                    isSuggesting = false
-                }
+                suggestion = session.habitSuggestion
             } label: {
-                Label(isSuggesting ? "Thinking…" : "Suggest a background idea", systemImage: "sparkles")
+                Label("Suggest from your habits", systemImage: "sparkles")
             }
-            .disabled(isSuggesting || session.isAnalyzing)
         }
     }
 }

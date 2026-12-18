@@ -102,6 +102,8 @@ struct SetupView: View {
     /// Reopens the previous test photo with its edits, to change or replace it.
     private func goBack() {
         guard let previous = finishedSessions.popLast() else { return }
+        store.removeLastRecord()
+        previous.forgetHabitRecord()
         finished.removeLast()
         looks.removeLast()
         session = previous
@@ -111,6 +113,7 @@ struct SetupView: View {
         finished.append(session.recipe)
         looks.append(session.currentLook())
         finishedSessions.append(session)
+        if let record = session.takeHabitRecord() { store.record(record) }
         self.session = nil
         if finished.count >= photoCount {
             var profile = EditRecipe.learned(from: finished)

@@ -227,9 +227,33 @@ final class EditSession: ObservableObject, Identifiable {
 
     // MARK: Suggestion
 
-    func suggestBackground() async -> BackgroundSuggestion? {
-        guard let analysis else { return nil }
-        return await BackgroundAdvisor.suggest(for: previewSource, analysis: analysis, current: recipe)
+    /// The user's habits (from 3+ finished photos). The background suggestion only exists once there are some.
+    @Published var habits: [Habit] = []
+
+    /// A suggestion from the user's habits for this photo, or nil when there is nothing to suggest.
+    var habitSuggestion: BackgroundSuggestion? {
+        guard let analysis, !habits.isEmpty else { return nil }
+        return Habit.suggestion(from: habits, current: recipe, auto: autoRecipe ?? .starter,
+                                hasOtherPeople: analysis.otherPeopleMask != nil, available: available)
+    }
+
+    private var habitRecorded = false
+
+    /// The photo is being edited again (setup: back to an earlier test photo), so record it again later.
+    func forgetHabitRecord() { habitRecorded = false }
+
+    /// What the user did to this photo's background by hand; nil once it was recorded.
+    func takeHabitRecord() -> HabitRecord? {
+        guard !habitRecorded else { return nil }
+        habitRecorded = true
+        let before = autoRecipe ?? .starter
+        var changes: [String: Double] = [:]
+        for feature in EditGroup.background.features where feature.isSliderOnly {
+            let delta = recipe.amount(feature) - before.amount(feature)
+            if abs(delta) >= 0.05 { changes[feature.rawValue] = delta }
+        }
+        let erased = (recipe.isActive(.removePeople) && !before.isActive(.removePeople)) || !strokes.isEmpty
+        return HabitRecord(changes: changes, erased: erased)
     }
 
     func apply(_ suggestion: BackgroundSuggestion) {
