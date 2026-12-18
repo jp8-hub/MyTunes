@@ -26,7 +26,7 @@ struct BatchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if finished {
-                    Label("\(files.count) photo\(files.count == 1 ? "" : "s") edited with your MyTune", systemImage: "checkmark.circle.fill")
+                    Label("\(files.count) photo\(files.count == 1 ? "" : "s") edited with MyTune", systemImage: "checkmark.circle.fill")
                         .font(.headline)
                         .foregroundStyle(Theme.blush)
                 } else {

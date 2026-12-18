@@ -21,13 +21,33 @@ struct HomeView: View {
             Form {
                 if let profile = store.profile {
                     Section {
-                        MyTuneCard(profile: profile)
+                        MyTuneCard(profile: profile, title: store.styleTitle)
                     } header: {
-                        Text(Theme.tagline)
-                            .font(.title3)
-                            .foregroundStyle(Theme.muted)
-                            .textCase(nil)
-                            .padding(.bottom, 4)
+                        HStack(spacing: 16) {
+                            Image("Monogram")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 44)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let greeting = store.greeting {
+                                    Text(greeting)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Theme.blush)
+                                }
+                                Text("MyTune")
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundStyle(Theme.ink)
+                                    .accessibilityAddTraits(.isHeader)
+                                Text(Theme.tagline)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .textCase(nil)
+                        .padding(.leading, -20)
+                        .padding(.top, 8)
+                        .padding(.bottom, 14)
                     }
                 }
 
@@ -41,7 +61,7 @@ struct HomeView: View {
                         Label("Edit several photos at once", systemImage: "square.stack.3d.up")
                     }
                 } footer: {
-                    Text("Your MyTune is applied automatically. You can still change anything afterwards.")
+                    Text("MyTune is applied automatically. You can still change anything on every photo.")
                 }
 
                 Section("Apply automatically") {
@@ -56,7 +76,7 @@ struct HomeView: View {
                     NavigationLink {
                         StyleView()
                     } label: {
-                        Label("MyTune", systemImage: "slider.horizontal.3")
+                        Label(store.styleTitle, systemImage: "slider.horizontal.3")
                     }
                 } footer: {
                     Text("See and change the exact values MyTune learned, or redo the 3-photo setup.")
@@ -65,6 +85,7 @@ struct HomeView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.paper)
             .navigationTitle("MyTune")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $session) { session in
                 PhotoResultView(session: session)
             }
@@ -189,15 +210,16 @@ extension EditSession: Hashable {
     nonisolated func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-/// "Your MyTune": what the app learned from the test photos, in plain words.
+/// The MyTune card: what the app learned from the test photos, in plain words.
 struct MyTuneCard: View {
     let profile: EditRecipe
+    var title = "MyTune"
     @State private var expanded = false
 
     var body: some View {
         let lines = MyTuneSummary.lines(for: profile)
         VStack(alignment: .leading, spacing: 10) {
-            Label("Your MyTune", systemImage: "sparkles")
+            Label(title, systemImage: "sparkles")
                 .font(.headline)
                 .foregroundStyle(Theme.blush)
             Text(MyTuneSummary.headline(for: profile))

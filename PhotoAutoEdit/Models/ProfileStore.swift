@@ -7,6 +7,23 @@ final class ProfileStore: ObservableObject {
     private static let profileKey = "preferenceProfile.v1"
     private static let groupsKey = "autoApplyGroups.v1"
     private static let habitsKey = "habitRecords.v1"
+    private static let nameKey = "userName.v1"
+
+    /// The user's first name, if they gave one. Kept on the phone only.
+    @Published var userName: String { didSet { UserDefaults.standard.set(userName, forKey: Self.nameKey) } }
+
+    /// "Johanna's Tune" when a name is set, otherwise "MyTune": for the user's own saved style.
+    var styleTitle: String {
+        let name = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "MyTune" }
+        return name.hasSuffix("s") || name.hasSuffix("x") || name.hasSuffix("z") ? "\(name)' Tune" : "\(name)'s Tune"
+    }
+
+    /// "Hi Johanna" when a name is set.
+    var greeting: String? {
+        let name = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : "Hi \(name)"
+    }
 
     /// The learned preferences, or nil until the 3-photo setup is done.
     @Published var profile: EditRecipe? { didSet { save() } }
@@ -28,6 +45,7 @@ final class ProfileStore: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        userName = defaults.string(forKey: Self.nameKey) ?? ""
         if let data = defaults.data(forKey: Self.profileKey),
            let decoded = try? JSONDecoder().decode(EditRecipe.self, from: data) {
             profile = decoded

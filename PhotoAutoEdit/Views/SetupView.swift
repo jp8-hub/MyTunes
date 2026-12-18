@@ -69,38 +69,119 @@ struct SetupView: View {
     }
 
     private var intro: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(Theme.blush)
-            Text(finished.isEmpty ? "Create your MyTune" : "Great, next one")
-                .font(.title.bold())
-            if finished.isEmpty {
-                Text(Theme.tagline)
+        ScrollView {
+            VStack(spacing: 0) {
+                Image("Monogram")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 64)
+                    .padding(.top, 56)
+                    .accessibilityLabel("MyTune logo")
+
+                if finished.isEmpty, let greeting = store.greeting {
+                    Text(greeting)
+                        .font(.headline)
+                        .foregroundStyle(Theme.blush)
+                        .padding(.top, 22)
+                }
+                Text(finished.isEmpty ? "MyTune" : "Great, now photo \(finished.count + 1)")
+                    .font(.system(size: 38, weight: .bold))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.top, 24)
+                Text(finished.isEmpty ? Theme.tagline : "\(photoCount - finished.count) more to go. MyTune is learning your look.")
                     .font(.title3)
                     .foregroundStyle(Theme.muted)
-            }
-            Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your MyTune automatically.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Label(isLoading ? "Loading…" : "Choose test photo \(finished.count + 1)", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.blush)
-            .controlSize(.large)
-            .padding(.horizontal)
-            .disabled(isLoading)
-            if !finishedSessions.isEmpty {
-                Button {
-                    goBack()
-                } label: {
-                    Label("Back to test photo \(finishedSessions.count)", systemImage: "chevron.backward")
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 6)
+
+                progressDots.padding(.top, 22)
+
+                if finished.isEmpty {
+                    TextField("Your first name (optional)", text: $store.userName)
+                        .textContentType(.givenName)
+                        .submitLabel(.done)
+                        .multilineTextAlignment(.center)
+                        .padding(.vertical, 12)
+                        .background(.white.opacity(0.7), in: Capsule())
+                        .padding(.horizontal, 60)
+                        .padding(.top, 22)
                 }
-                .padding(.top, 4)
+
+                VStack(alignment: .leading, spacing: 18) {
+                    step(1, "Edit \(photoCount) test photos", "Face, body and background, the way you like them.")
+                    step(2, "MyTune learns your look", "From what you change, not from a preset.")
+                    step(3, "Every new photo gets it", "Automatically. You can still change anything on any photo.")
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, 24)
+                .padding(.top, 28)
+
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    HStack {
+                        if isLoading { ProgressView().tint(.white) }
+                        Text(isLoading ? "Loading…" : "Choose test photo \(finished.count + 1)")
+                    }
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 17)
+                    .background(Theme.ink, in: Capsule())
+                }
+                .disabled(isLoading)
+                .padding(.horizontal, 24)
+                .padding(.top, 28)
+
+                if !finishedSessions.isEmpty {
+                    Button {
+                        goBack()
+                    } label: {
+                        Label("Back to test photo \(finishedSessions.count)", systemImage: "chevron.backward")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .tint(Theme.blush)
+                    .padding(.top, 14)
+                }
+
+                Label("Everything stays on your iPhone", systemImage: "lock.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.top, 22)
+                    .padding(.bottom, 32)
             }
-            Spacer()
+            .frame(maxWidth: .infinity)
+        }
+        .background(
+            LinearGradient(colors: [Theme.soft, Theme.paper], startPoint: .top, endPoint: .center)
+                .ignoresSafeArea()
+        )
+    }
+
+    /// One dot per test photo: filled when done.
+    private var progressDots: some View {
+        HStack(spacing: 8) {
+            ForEach(0..<photoCount, id: \.self) { index in
+                Capsule()
+                    .fill(index < finished.count ? Theme.blush : Theme.blush.opacity(0.2))
+                    .frame(width: index == finished.count ? 22 : 8, height: 8)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("\(finished.count) of \(photoCount) test photos done")
+    }
+
+    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text("\(number)")
+                .font(.subheadline.bold())
+                .foregroundStyle(Theme.blush)
+                .frame(width: 30, height: 30)
+                .background(Theme.soft, in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).foregroundStyle(Theme.ink)
+                Text(detail).font(.subheadline).foregroundStyle(Theme.muted)
+            }
         }
     }
 

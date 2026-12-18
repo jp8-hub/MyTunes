@@ -9,6 +9,15 @@ struct StyleView: View {
     var body: some View {
         Form {
             Section {
+                TextField("Your first name (optional)", text: $store.userName)
+                    .textContentType(.givenName)
+                    .submitLabel(.done)
+            } header: {
+                Text("Your name")
+            } footer: {
+                Text("Used to greet you and to name your saved style. Stays on your iPhone.")
+            }
+            Section {
                 Text("These are the values MyTune learned from your test photos. Every new photo starts with them. Keep only the parts you want, and change any value by hand.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -39,7 +48,7 @@ struct StyleView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.paper)
-        .navigationTitle("MyTune")
+        .navigationTitle(store.styleTitle)
         .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
             Button("Redo setup", role: .destructive) { store.reset() }
         }
