@@ -8,6 +8,8 @@ struct SetupView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var session: EditSession?
     @State private var finished: [EditRecipe] = []
+    /// How each finished test photo looked, to learn the target look from.
+    @State private var looks: [BackgroundAdvisor.Stats] = []
     @State private var isLoading = false
 
     private let photoCount = 3
@@ -49,7 +51,7 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Spacer()
             Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(Theme.blush)
-            Text(finished.isEmpty ? "Create YourTune" : "Great, next one")
+            Text(finished.isEmpty ? "Create your MyTune" : "Great, next one")
                 .font(.title.bold())
             Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your MyTune automatically.")
                 .multilineTextAlignment(.center)
@@ -70,9 +72,12 @@ struct SetupView: View {
 
     private func finishPhoto(_ session: EditSession) {
         finished.append(session.recipe)
+        looks.append(session.currentLook())
         self.session = nil
         if finished.count >= photoCount {
-            store.profile = EditRecipe.learned(from: finished)
+            var profile = EditRecipe.learned(from: finished)
+            profile.lookTarget = LookMatcher.target(from: Array(zip(finished, looks)).map { (recipe: $0.0, look: $0.1) })
+            store.profile = profile
         }
     }
 }

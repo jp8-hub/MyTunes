@@ -14,7 +14,7 @@ struct BackgroundSuggestion {
 /// (on iPhones with Apple Intelligence) uses Apple's on-device AI to phrase the idea.
 /// Free to run: nothing is sent to a server.
 enum BackgroundAdvisor {
-    struct Stats {
+    struct Stats: Codable, Equatable {
         var brightness: Double   // 0 dark ... 1 bright
         var contrast: Double     // spread of brightness
         var warmth: Double       // red minus blue
@@ -48,7 +48,7 @@ enum BackgroundAdvisor {
             changes[.saturation] = .init(enabled: true, amount: 0.3)
             reasons.append("colours look washed out, so boost them a bit")
         }
-        if let angle = analysis.horizonAngle, abs(angle) > 0.012, abs(angle) < 0.2, !current.isActive(.straighten) {
+        if let angle = analysis.horizonAngle, abs(angle) > PhotoEditor.minimumTilt, abs(angle) < PhotoEditor.maximumTilt, !current.isActive(.straighten) {
             changes[.straighten] = .init(enabled: true, amount: 1)
             reasons.append(String(format: "the horizon is tilted by about %.0f°, so straighten it", abs(angle) * 180 / .pi))
         }

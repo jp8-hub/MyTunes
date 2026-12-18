@@ -46,9 +46,22 @@ final class EditSession: ObservableObject, Identifiable {
             }.value
             self.analysis = result?.0
             self.available = result?.1 ?? []
+            // Bring this photo to the learned look: a dark photo gets more brightness than a bright one.
+            if let target = self.recipe.lookTarget, self.recipe.isGroupEnabled(.background) {
+                let start = self.recipe
+                let matched = await Task.detached(priority: .userInitiated) {
+                    LookMatcher.match(source, recipe: start, target: target)
+                }.value
+                if self.recipe == start { self.recipe = matched }
+            }
             self.isAnalyzing = false
             self.scheduleErase()
         }
+    }
+
+    /// How the photo looks with the current light-and-colour edits.
+    func currentLook() -> BackgroundAdvisor.Stats {
+        LookMatcher.look(of: previewSource, recipe: recipe)
     }
 
     static func load(from item: PhotosPickerItem, recipe: EditRecipe) async -> EditSession? {

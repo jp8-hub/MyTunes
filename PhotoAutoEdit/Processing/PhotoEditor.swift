@@ -6,6 +6,10 @@ import UIKit
 
 /// Applies an edit recipe to a photo. Everything runs on the phone with Core Image.
 enum PhotoEditor {
+    /// Straightening only happens for a clearly tilted horizon: between 1° and 10°.
+    static let minimumTilt = 1.0 * .pi / 180
+    static let maximumTilt = 10.0 * .pi / 180
+
     static let context = CIContext(options: [.cacheIntermediates: false])
 
     /// Removes other people and brushed areas. Slow-ish, so the editor keeps the result
@@ -58,7 +62,7 @@ enum PhotoEditor {
 
         // 5. Straighten a clearly tilted horizon (this crops the edges a little).
         if recipe.isActive(.straighten), let angle = analysis.horizonAngle,
-           abs(angle) > 0.012, abs(angle) < 0.2 {
+           abs(angle) > minimumTilt, abs(angle) < maximumTilt {
             image = image.applyingFilter("CIStraightenFilter", parameters: [kCIInputAngleKey: -angle])
                 .cropped(to: extent)
         }
@@ -159,11 +163,15 @@ enum PhotoEditor {
         let contrast = recipe.amount(.contrast)
         let saturation = recipe.amount(.saturation)
         if contrast != 0 || saturation != 0 {
-            image = image.applyingFilter("CIColorControls", parameters: [
-                kCIInputContrastKey: 1 + 0.35 * contrast,
-                kCIInputSaturationKey: 1 + 0.6 * saturation,
-                kCIInputBrightnessKey: 0.0
-            ])
+            // Contrast pivots around mid grey as the eye sees it. Core Image works in linear
+            // light, where 0.5 is a light grey, so more contrast would darken most photos.
+            image = image.applyingFilter("CILinearToSRGBToneCurve")
+                .applyingFilter("CIColorControls", parameters: [
+                    kCIInputContrastKey: 1 + 0.35 * contrast,
+                    kCIInputSaturationKey: 1 + 0.6 * saturation,
+                    kCIInputBrightnessKey: 0.0
+                ])
+                .applyingFilter("CISRGBToneCurveToLinear")
         }
         return image.cropped(to: input.extent)
     }
