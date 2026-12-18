@@ -14,6 +14,9 @@ enum NeuralInpainter {
     nonisolated(unsafe) private static var cached: MLModel?
     nonisolated(unsafe) private static var triedLoading = false
     private static let lock = NSLock()
+    /// Whether the last `fill` really used the model (for the self-test and logs).
+    nonisolated(unsafe) static var lastFillUsedModel = false
+    nonisolated(unsafe) static var computeUnitsName = "-"
 
     static var model: MLModel? {
         lock.lock(); defer { lock.unlock() }
@@ -27,9 +30,21 @@ enum NeuralInpainter {
         #endif
         if let url = Bundle.main.url(forResource: "LaMa", withExtension: "mlmodelc") {
             do { cached = try MLModel(contentsOf: url, configuration: config) } catch {
-                NSLog("LaMa could not be loaded: %@", String(describing: error))
+                Diag.error("LaMa load (\(config.computeUnits.rawValue))", error)
             }
-        } else if let path = ProcessInfo.processInfo.environment["LAMA_MODEL"],
+            // Some phones can't run every layer on the Neural Engine: try the GPU, then the CPU.
+            for units in [MLComputeUnits.cpuAndGPU, .cpuOnly] where cached == nil {
+                config.computeUnits = units
+                do { cached = try MLModel(contentsOf: url, configuration: config) } catch {
+                    Diag.error("LaMa load (\(units.rawValue))", error)
+                }
+            }
+            computeUnitsName = ["cpuOnly", "cpuAndGPU", "all", "cpuAndNeuralEngine"][min(3, max(0, config.computeUnits.rawValue))]
+            Diag.log("LaMa model \(cached != nil ? "loaded" : "NOT loaded"), compute units \(computeUnitsName)")
+        } else if Bundle.main.bundleIdentifier != nil, ProcessInfo.processInfo.environment["LAMA_MODEL"] == nil {
+            Diag.log("LaMa.mlmodelc is missing from the app bundle")
+        }
+        if cached == nil, let path = ProcessInfo.processInfo.environment["LAMA_MODEL"],
                   let compiled = try? MLModel.compileModel(at: URL(fileURLWithPath: path)) {
             // Mac test harness: compile the downloaded package.
             cached = try? MLModel(contentsOf: compiled, configuration: config)
@@ -39,6 +54,7 @@ enum NeuralInpainter {
 
     /// Fills `hole` (white = remove). `protect` (white) is never changed. Returns nil if the model is missing.
     static func fill(_ image: CIImage, hole: CIImage, protect: CIImage?) -> CIImage? {
+        lastFillUsedModel = false
         guard let model else { return nil }
         let extent = image.extent.integral
         let width = Int(extent.width), height = Int(extent.height)
@@ -70,6 +86,8 @@ enum NeuralInpainter {
             if let filled = fillRegion(result, hole: holeImage, box: ciBox, model: model) { result = filled; filledAny = true }
         }
         // Nothing worked (the model failed): let the caller use the older fill instead.
+        lastFillUsedModel = filledAny
+        if !filledAny { Diag.log("LaMa filled nothing; using the patch fill") }
         return filledAny ? result.cropped(to: extent) : nil
     }
 
@@ -141,7 +159,7 @@ enum NeuralInpainter {
 
         guard let photoBuffer = pixelBuffer(photoIn, format: kCVPixelFormatType_32BGRA),
               let maskBuffer = pixelBuffer(maskIn, format: kCVPixelFormatType_OneComponent8) else {
-            NSLog("LaMa: no pixel buffers"); return nil
+            Diag.log("LaMa: no pixel buffers"); return nil
         }
         guard let input = try? MLDictionaryFeatureProvider(dictionary: [
                   "image": MLFeatureValue(pixelBuffer: photoBuffer),
@@ -149,7 +167,7 @@ enum NeuralInpainter {
               ]),
               let output = predict(model, input) else { return nil }
         guard let outBuffer = output.featureValue(for: "output")?.imageBufferValue else {
-            NSLog("LaMa: no output image (%@)", output.featureNames.joined(separator: ","))
+            Diag.log("LaMa: no output image (\(output.featureNames.joined(separator: ",")))")
             return nil
         }
 
@@ -173,7 +191,7 @@ enum NeuralInpainter {
 
     private static func predict(_ model: MLModel, _ input: MLFeatureProvider) -> MLFeatureProvider? {
         do { return try model.prediction(from: input) } catch {
-            NSLog("LaMa prediction failed: %@", String(describing: error))
+            Diag.error("LaMa prediction", error)
             return nil
         }
     }

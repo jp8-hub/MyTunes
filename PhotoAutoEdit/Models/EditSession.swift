@@ -95,6 +95,11 @@ final class EditSession: ObservableObject, Identifiable {
                 return (analysis, analysis.availableFeatures())
             }.value
             self.fullAnalysis = result?.0
+            if let a = result?.0 {
+                Diag.log("Photo \(Int(a.size.width))x\(Int(a.size.height)): faces \(a.faces.count) (landmarks \(a.faces.filter { !$0.nose.isEmpty }.count)), bodies \(a.bodies.count) (main joints \(a.mainBody?.joints.count ?? 0)), person mask \(a.personBitmap != nil), people \(a.people.count), features \(result?.1.count ?? 0)")
+            } else {
+                Diag.log("Photo analysis failed: no CGImage from the preview")
+            }
             if let full = result?.0, full.people.count > 1, let main = full.mainIndex {
                 self.selectedPerson = main
                 self.analysis = full.focused(on: main)
@@ -319,6 +324,7 @@ final class EditSession: ObservableObject, Identifiable {
                 PhotoEditor.erase(source, analysis: analysis, removePeople: removePeople, strokes: strokes)
             }.value
             guard !Task.isCancelled else { return }
+            Diag.log("Erase done: people \(removePeople), strokes \(strokes.count), AI fill \(NeuralInpainter.lastFillUsedModel)")
             self.erasedSource = erased
             self.draft = nil
             self.isErasing = false

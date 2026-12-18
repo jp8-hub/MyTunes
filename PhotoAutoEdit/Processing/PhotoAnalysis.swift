@@ -117,33 +117,13 @@ struct PhotoAnalysis {
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
         // Each request runs on its own so one failure doesn't stop the others.
         for request in [faceRequest, poseRequest, horizonRequest, segmentationRequest, instanceRequest] as [VNRequest] {
-            try? handler.perform([request])
+            do { try handler.perform([request]) } catch { Diag.error("Vision \(type(of: request))", error) }
         }
 
         result.faces = (faceRequest.results ?? []).compactMap { face in
-            guard let marks = face.landmarks else { return nil }
-            func points(_ region: VNFaceLandmarkRegion2D?) -> [CGPoint] {
-                region?.pointsInImage(imageSize: size) ?? []
-            }
-            let box = VNImageRectForNormalizedRect(face.boundingBox, cgImage.width, cgImage.height)
-            return FaceInfo(bounds: box,
-                            leftEye: points(marks.leftEye),
-                            rightEye: points(marks.rightEye),
-                            nose: points(marks.nose),
-                            innerLips: points(marks.innerLips),
-                            outerLips: points(marks.outerLips),
-                            contour: points(marks.faceContour))
+            faceInfo(face, cropSize: size) { $0 }
         }
-
-        result.bodies = (poseRequest.results ?? []).map { pose in
-            var joints: [VNHumanBodyPoseObservation.JointName: CGPoint] = [:]
-            if let all = try? pose.recognizedPoints(.all) {
-                for (name, point) in all where point.confidence > 0.3 {
-                    joints[name] = VNImagePointForNormalizedPoint(point.location, cgImage.width, cgImage.height)
-                }
-            }
-            return BodyInfo(joints: joints)
-        }
+        result.bodies = (poseRequest.results ?? []).map { bodyInfo($0, cropSize: size) { $0 } }
 
         result.horizonAngle = horizonRequest.results?.first.map { Double($0.angle) }
 
@@ -155,7 +135,143 @@ struct PhotoAnalysis {
         if let people = instanceRequest.results?.first {
             result.splitPeople(people, handler: handler)
         }
+        result.findMissed(in: cgImage)
         return result
+    }
+
+    // MARK: Stronger detection
+
+    /// One face in image pixels. `map` turns points of the (cropped, enlarged) picture Vision saw into image pixels.
+    private static func faceInfo(_ face: VNFaceObservation, cropSize: CGSize, map: (CGPoint) -> CGPoint) -> FaceInfo? {
+        guard let marks = face.landmarks else { return nil }
+        func points(_ region: VNFaceLandmarkRegion2D?) -> [CGPoint] {
+            (region?.pointsInImage(imageSize: cropSize) ?? []).map(map)
+        }
+        let box = VNImageRectForNormalizedRect(face.boundingBox, Int(cropSize.width), Int(cropSize.height))
+        let a = map(CGPoint(x: box.minX, y: box.minY)), b = map(CGPoint(x: box.maxX, y: box.maxY))
+        return FaceInfo(bounds: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y),
+                        leftEye: points(marks.leftEye), rightEye: points(marks.rightEye), nose: points(marks.nose),
+                        innerLips: points(marks.innerLips), outerLips: points(marks.outerLips),
+                        contour: points(marks.faceContour))
+    }
+
+    private static func bodyInfo(_ pose: VNHumanBodyPoseObservation, cropSize: CGSize, map: (CGPoint) -> CGPoint) -> BodyInfo {
+        var joints: [VNHumanBodyPoseObservation.JointName: CGPoint] = [:]
+        do {
+            for (name, point) in try pose.recognizedPoints(.all) where point.confidence > 0.25 {
+                joints[name] = map(VNImagePointForNormalizedPoint(point.location, Int(cropSize.width), Int(cropSize.height)))
+            }
+        } catch { Diag.error("body joints", error) }
+        return BodyInfo(joints: joints)
+    }
+
+    /// A part of the photo (bottom-left pixels), enlarged so its long side is about `long` pixels,
+    /// with a function that maps its points back into the photo.
+    private static func crop(_ image: CGImage, _ rect: CGRect, long: CGFloat) -> (CGImage, CGSize, (CGPoint) -> CGPoint)? {
+        let r = rect.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)).integral
+        guard r.width >= 12, r.height >= 12 else { return nil }
+        let scale = min(4, max(1, long / max(r.width, r.height)))
+        let enlarged = CIImage(cgImage: image).cropped(to: r)
+            .transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
+            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        let out = CGRect(x: 0, y: 0, width: (r.width * scale).rounded(.down), height: (r.height * scale).rounded(.down))
+        guard let cg = PhotoEditor.context.createCGImage(enlarged, from: out, format: .RGBA8,
+                                                         colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
+        return (cg, out.size, { CGPoint(x: r.minX + $0.x / scale, y: r.minY + $0.y / scale) })
+    }
+
+    private static func perform(_ request: VNRequest, on image: CGImage) -> Bool {
+        do { try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request]); return true } catch {
+            Diag.error("Vision \(type(of: request)) on a crop", error); return false
+        }
+    }
+
+    /// Second look at the parts of the photo where people are: small faces and bodies that the
+    /// whole-photo pass missed are found again on an enlarged crop, faces too small for good
+    /// landmarks are measured again, and a body that still has no joints gets them estimated
+    /// from its outline and face.
+    private mutating func findMissed(in image: CGImage) {
+        let personBoxes: [CGRect] = people.isEmpty ? [personBitmap?.box()].compactMap { $0 } : people.map(\.box)
+
+        // 1. Small faces: measure again on an enlarged crop, for sharper landmarks.
+        for (i, face) in faces.enumerated() where face.bounds.width < 160 {
+            let box = face.bounds.insetBy(dx: -face.bounds.width * 0.6, dy: -face.bounds.height * 0.6)
+            guard let (cg, cropSize, map) = Self.crop(image, box, long: 640) else { continue }
+            let request = VNDetectFaceLandmarksRequest()
+            guard Self.perform(request, on: cg) else { continue }
+            let found = (request.results ?? []).compactMap { Self.faceInfo($0, cropSize: cropSize, map: map) }
+            if let better = found.max(by: { $0.bounds.overlap(face.bounds) < $1.bounds.overlap(face.bounds) }),
+               better.bounds.overlap(face.bounds) > 0.3 { faces[i] = better }
+        }
+
+        // 2. People with no face: look for one in the top part of the person, enlarged.
+        for box in personBoxes where !faces.contains(where: { box.contains($0.bounds.center) }) {
+            let head = CGRect(x: box.minX - box.width * 0.1, y: box.maxY - min(box.height, max(box.width, box.height * 0.35)),
+                              width: box.width * 1.2, height: min(box.height, max(box.width, box.height * 0.35)) + box.height * 0.05)
+            guard let (cg, cropSize, map) = Self.crop(image, head, long: 900) else { continue }
+            let request = VNDetectFaceLandmarksRequest()
+            guard Self.perform(request, on: cg) else { continue }
+            for face in (request.results ?? []).compactMap({ Self.faceInfo($0, cropSize: cropSize, map: map) })
+            where !faces.contains(where: { $0.bounds.overlap(face.bounds) > 0.3 }) {
+                faces.append(face)
+                Diag.log("Found a face on a closer look at \(Int(face.bounds.width)) px wide")
+            }
+        }
+
+        // 3. People with no body: run body pose on just that person, enlarged.
+        for box in personBoxes where !bodies.contains(where: { body in
+            body.joints.count >= 4 && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
+        }) {
+            let padded = box.insetBy(dx: -box.width * 0.15, dy: -box.height * 0.08)
+            guard let (cg, cropSize, map) = Self.crop(image, padded, long: 1000) else { continue }
+            let request = VNDetectHumanBodyPoseRequest()
+            guard Self.perform(request, on: cg) else { continue }
+            if let best = (request.results ?? []).map({ Self.bodyInfo($0, cropSize: cropSize, map: map) })
+                .max(by: { $0.joints.count < $1.joints.count }), best.joints.count >= 3 {
+                bodies.append(best)
+                Diag.log("Found a body on a closer look: \(best.joints.count) joints")
+            }
+        }
+
+        // 4. Still no usable body for a person: estimate shoulders and hips from the outline and face.
+        for box in personBoxes where !bodies.contains(where: { body in
+            body.joints.count >= 4 && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
+        }) {
+            if let body = estimatedBody(in: box) { bodies.append(body); Diag.log("Estimated a body from the outline") }
+        }
+    }
+
+    /// Shoulders (and hips when they are in the photo) from the person's outline, measured below their face.
+    private func estimatedBody(in box: CGRect) -> BodyInfo? {
+        guard let mask = people.first(where: { $0.box == box })?.mask ?? personBitmap,
+              let face = faces.filter({ box.contains($0.bounds.center) }).max(by: { $0.bounds.width < $1.bounds.width }) else { return nil }
+        let fh = face.bounds.height, cx = face.bounds.midX
+        /// Left and right outline of the person on a row, walking out from the middle.
+        func row(_ y: CGFloat) -> (CGFloat, CGFloat)? {
+            guard y > 0, y < size.height else { return nil }
+            let start = CGPoint(x: cx, y: y)
+            guard mask.contains(start),
+                  let l = mask.edge(from: start, direction: CGVector(dx: -1, dy: 0), maxDistance: fh * 3),
+                  let r = mask.edge(from: start, direction: CGVector(dx: 1, dy: 0), maxDistance: fh * 3) else { return nil }
+            return (l.x, r.x)
+        }
+        var joints: [VNHumanBodyPoseObservation.JointName: CGPoint] = [:]
+        let neckY = face.bounds.minY - fh * 0.25
+        joints[.neck] = CGPoint(x: cx, y: neckY)
+        joints[.nose] = CGPoint(x: cx, y: face.bounds.midY)
+        let shoulderY = face.bounds.minY - fh * 0.55
+        if let (l, r) = row(shoulderY), r - l > fh * 1.1 {
+            let inset = (r - l) * 0.1
+            joints[.leftShoulder] = CGPoint(x: r - inset, y: shoulderY)   // the person's left is on the right
+            joints[.rightShoulder] = CGPoint(x: l + inset, y: shoulderY)
+        }
+        let hipY = face.bounds.minY - fh * 2.9
+        if let (l, r) = row(hipY), r - l > fh * 0.8 {
+            let inset = (r - l) * 0.22
+            joints[.leftHip] = CGPoint(x: r - inset, y: hipY)
+            joints[.rightHip] = CGPoint(x: l + inset, y: hipY)
+        }
+        return joints.count >= 4 ? BodyInfo(joints: joints) : nil
     }
 
     /// Picks the main person (big and near the middle) and collects everyone else.
@@ -260,6 +376,15 @@ extension PhotoAnalysis {
 struct PersonInfo {
     var mask: MaskBitmap
     var box: CGRect
+}
+
+extension CGRect {
+    /// How much two boxes overlap: the shared area over the smaller box's area (0...1).
+    func overlap(_ other: CGRect) -> CGFloat {
+        let shared = intersection(other)
+        guard !shared.isNull, width > 0, height > 0, other.width > 0, other.height > 0 else { return 0 }
+        return shared.width * shared.height / min(width * height, other.width * other.height)
+    }
 }
 
 extension MaskBitmap {

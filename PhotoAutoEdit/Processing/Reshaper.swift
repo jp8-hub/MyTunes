@@ -80,6 +80,22 @@ enum Reshaper {
                              inside: fh * 0.15, outside: fh * 0.18, along: fw * 0.22))
         }
 
+        // Double chin: lift the soft area under the jaw up towards the chin and pull its sides in
+        // (slimmer), or let it hang lower and wider (fuller). Minus = slimmer.
+        let doubleChin = value(.doubleChin)
+        if doubleChin != 0 {
+            let under = CGPoint(x: chin.x, y: chin.y - fh * 0.1)
+            ops.append(.pull(under, toward: CGVector(dx: 0, dy: -1), by: doubleChin * fh * 0.07,
+                             inside: fh * 0.14, outside: fh * 0.16, along: fw * 0.3))
+            for side in [-1, 1] as [CGFloat] {
+                let y = chin.y - fh * 0.04
+                let x = chin.x + side * fw * 0.24
+                ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0.5),
+                                 by: -doubleChin * fw * 0.045,
+                                 inside: fw * 0.1, outside: fw * 0.12, along: fh * 0.12))
+            }
+        }
+
         // Forehead: move the hairline up (longer) or down (shorter).
         let forehead = value(.forehead)
         if forehead != 0 {
@@ -94,8 +110,8 @@ enum Reshaper {
         if eyes != 0 {
             for eye in [face.leftEye, face.rightEye] where eye.count > 2 {
                 let box = eye.boundingBox
-                ops.append(WarpOp(kind: .magnify(strength: 0.3 * eyes), center: box.center,
-                                  reachInside: max(box.width * 0.55, 2), reachOutside: 0, reachAlong: 0))
+                ops.append(WarpOp(kind: .magnify(strength: 0.42 * eyes), center: box.center,
+                                  reachInside: max(box.width * 0.62, 2), reachOutside: 0, reachAlong: 0))
             }
         }
 
@@ -104,20 +120,24 @@ enum Reshaper {
             let box = face.nose.boundingBox
             let noseWidth = value(.noseWidth)
             if noseWidth != 0 {
-                let y = box.minY + box.height * 0.3
-                for side in [-1, 1] as [CGFloat] {
-                    let x = side < 0 ? box.minX : box.maxX
-                    ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0),
-                                     by: -noseWidth * box.width * 0.14,
-                                     inside: box.width * 0.22, outside: box.width * 0.3, along: box.height * 0.35))
+                // The nose wings (most of the width) and, more gently, the middle of the nose.
+                let bw = max(box.width, fw * 0.18)
+                for (level, share) in [(0.25, 1.0), (0.6, 0.55)] as [(CGFloat, CGFloat)] {
+                    let y = box.minY + box.height * level
+                    for side in [-1, 1] as [CGFloat] {
+                        let x = box.midX + side * bw / 2
+                        ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0),
+                                         by: -noseWidth * bw * 0.2 * share,
+                                         inside: bw * 0.38, outside: bw * 0.42, along: box.height * 0.3))
+                    }
                 }
             }
             let noseLength = value(.noseLength)
             if noseLength != 0, let tip = face.nose.min(by: { $0.y < $1.y }) {
                 let height = max(box.height, fh * 0.2)
                 ops.append(.pull(CGPoint(x: box.midX, y: tip.y), toward: CGVector(dx: 0, dy: -1),
-                                 by: noseLength * height * 0.1,
-                                 inside: height * 0.35, outside: height * 0.25, along: box.width * 0.45))
+                                 by: noseLength * height * 0.16,
+                                 inside: height * 0.4, outside: height * 0.3, along: box.width * 0.5))
             }
         }
 
@@ -128,8 +148,8 @@ enum Reshaper {
             let h = max(box.height, fw * 0.08)
             for side in [-1, 1] as [CGFloat] {
                 let edge = CGPoint(x: box.midX, y: side > 0 ? box.maxY : box.minY)
-                ops.append(.pull(edge, toward: CGVector(dx: 0, dy: side), by: lips * h * 0.16,
-                                 inside: h * 0.3, outside: h * 0.45, along: box.width * 0.32))
+                ops.append(.pull(edge, toward: CGVector(dx: 0, dy: side), by: lips * h * 0.24,
+                                 inside: h * 0.4, outside: h * 0.5, along: box.width * 0.34))
             }
         }
 
@@ -241,27 +261,54 @@ enum Reshaper {
     private static func arms(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
         guard value != 0 else { return [] }
         let v = CGFloat(value)
-        let sw = shoulderWidth(body) ?? (torso(body)?.length ?? 100) * 0.7
-        let chains: [[Joint]] = [[.leftShoulder, .leftElbow, .leftWrist], [.rightShoulder, .rightElbow, .rightWrist]]
+        let j = body.joints
+        let torsoLength = torso(body)?.length
+        // From the side the shoulders overlap, so their distance says little about how thick an
+        // arm is: the torso length is the steadier measure there.
+        let reference = max(shoulderWidth(body) ?? 0, (torsoLength ?? (shoulderWidth(body) ?? 100) / 0.8) * 0.8)
+        var segments: [(CGPoint, CGPoint, Bool)] = []   // from, to, upper arm
+        for (s, e, w) in [(Joint.leftShoulder, Joint.leftElbow, Joint.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
+            switch (j[s], j[e], j[w]) {
+            case let (sh?, el?, wr?): segments += [(sh, el, true), (el, wr, false)]
+            case let (sh?, el?, nil): segments.append((sh, el, true))
+            case let (nil, el?, wr?): segments.append((el, wr, false))
+            case let (sh?, nil, wr?): segments.append((sh, wr, true))
+            case let (sh?, nil, nil):
+                // Only the shoulder was found (often from the side): follow the arm down the outline.
+                if let torsoLength, let mask {
+                    let end = CGPoint(x: sh.x, y: sh.y - torsoLength * 0.45)
+                    if mask.contains(end) { segments.append((sh, end, true)) }
+                }
+            default: break
+            }
+        }
         var ops: [WarpOp] = []
-        for chain in chains {
-            for (from, to) in zip(chain, chain.dropFirst()) {
-                guard let p = body.joints[from], let q = body.joints[to] else { continue }
-                let length = hypot(q.x - p.x, q.y - p.y)
-                guard length > 4 else { continue }
-                let along = CGVector(from: p, to: q).normalized
-                let across = CGVector(dx: along.dy, dy: -along.dx)
-                let upper = from == .leftShoulder || from == .rightShoulder
-                let t: CGFloat = upper ? 0.55 : 0.45
+        for (p, q, upper) in segments {
+            let length = hypot(q.x - p.x, q.y - p.y)
+            guard length > 4 else { continue }
+            let along = CGVector(from: p, to: q).normalized
+            let across = CGVector(dx: along.dy, dy: -along.dx)
+            let typical = reference * (upper ? 0.11 : 0.085)
+            for t in (upper ? [0.4, 0.72] : [0.35, 0.7]) as [CGFloat] {
                 let point = CGPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t)
-                let typical = sw * (upper ? 0.1 : 0.075)
-                for side in sides(at: point, across: across, mask: mask, maxDistance: typical * 2.2, typicalHalf: typical) {
-                    // An outline much farther than an arm is wide is the torso touching the arm:
-                    // use a typical arm width there instead.
-                    let half = min(side.half, typical * 1.6)
-                    let edge = CGPoint(x: point.x - side.inward.dx * half, y: point.y - side.inward.dy * half)
-                    ops.append(.pull(edge, toward: side.inward, by: -v * half * 0.32,
-                                     inside: half * 0.6, outside: half * 1.0, along: length * 0.32))
+                // The real outline on each side, when it is near enough to belong to the arm.
+                let found: [CGFloat?] = [-1, 1].map { (sign: CGFloat) -> CGFloat? in
+                    guard let mask else { return nil }
+                    let dir = CGVector(dx: across.dx * sign, dy: across.dy * sign)
+                    guard let edge = mask.edge(from: point, direction: dir, maxDistance: typical * 2.4) else { return nil }
+                    let half = hypot(edge.x - point.x, edge.y - point.y)
+                    return half > typical * 0.25 ? half : nil
+                }
+                let known = found.compactMap { $0 }
+                let armHalf = known.isEmpty ? typical : min(known.max()!, typical * 1.8)
+                for (index, sign) in ([-1, 1] as [CGFloat]).enumerated() {
+                    // The side touching the body (no outline found) moves less, so the body keeps its shape.
+                    let half = found[index].map { min($0, typical * 1.8) } ?? armHalf
+                    let weight: CGFloat = found[index] == nil && !known.isEmpty ? 0.55 : 1
+                    let outward = CGVector(dx: across.dx * sign, dy: across.dy * sign)
+                    let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
+                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.42 * weight,
+                                     inside: half * 0.85, outside: half * 1.1, along: length * 0.26))
                 }
             }
         }

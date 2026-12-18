@@ -16,6 +16,13 @@ struct PhotoAutoEditApp: App {
             .environmentObject(store)
             // Switches and highlights use blush; everything else stays in clean system styling.
             .tint(Theme.blush)
+            .task {
+                // `-selftest`: check the whole photo pipeline on this phone, log it and quit.
+                if SelfTest.isRequested {
+                    await SelfTest.run()
+                    exit(0)
+                }
+            }
         }
     }
 }
