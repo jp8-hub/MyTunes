@@ -247,6 +247,7 @@ final class EditSession: ObservableObject, Identifiable {
         let removePeople = recipe.isActive(.removePeople), strokes = strokes, source = previewSource
         guard removePeople || !strokes.isEmpty else {
             erasedSource = nil
+            draft = nil
             isErasing = false
             scheduleRender()
             return
@@ -258,27 +259,89 @@ final class EditSession: ObservableObject, Identifiable {
             }.value
             guard !Task.isCancelled else { return }
             self.erasedSource = erased
+            self.draft = nil
             self.isErasing = false
             self.scheduleRender()
         }
     }
 
+    /// Shows edits live while a slider moves: a small, fast draft right away (and again as
+    /// soon as the last one is done), then the sharp preview once the finger rests.
     private func scheduleRender() {
-        guard let analysis else { return }
+        guard analysis != nil else { return }
+        generation += 1
+        renderDraft()
         renderTask?.cancel()
-        let recipe = recipe, source = erasedSource ?? previewSource
-        isRendering = true
+        let wanted = generation
         renderTask = Task {
-            // Wait briefly so dragging a slider doesn't start dozens of renders.
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            guard !Task.isCancelled else { return }
-            let image = await Task.detached(priority: .userInitiated) {
-                PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe))
-            }.value
-            guard !Task.isCancelled else { return }
-            self.preview = image
-            self.isRendering = false
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, wanted == self.generation else { return }
+            await self.renderSharp(generation: wanted)
         }
+    }
+
+    /// Bumped on every change, so a slow render never replaces a newer picture.
+    private var generation = 0
+    private var shownGeneration = -1
+    private var shownIsSharp = false
+    private var isDrafting = false
+    private var draftPending = false
+    /// The photo (with erased areas) at about 720 pixels, and its analysis at that size.
+    private var draft: (source: CIImage, analysis: PhotoAnalysis)?
+
+    private func makeDraft() {
+        guard let analysis else { draft = nil; return }
+        let source = erasedSource ?? previewSource
+        let longSide = max(source.extent.width, source.extent.height)
+        let factor = min(1, 720 / max(longSide, 1))
+        guard factor < 0.95 else { draft = (source, analysis); return }
+        let width = (source.extent.width * factor).rounded(), height = (source.extent.height * factor).rounded()
+        let scaled = source.transformed(by: CGAffineTransform(scaleX: width / source.extent.width,
+                                                              y: height / source.extent.height))
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        // Render the small copy once, so each draft starts from plain pixels.
+        guard let cg = PhotoEditor.context.createCGImage(scaled, from: rect, format: .RGBA8,
+                                                         colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) else { return }
+        draft = (CIImage(cgImage: cg), analysis.scaled(by: width / source.extent.width))
+    }
+
+    private func renderDraft() {
+        guard !isErasing else { return }
+        if draft == nil { makeDraft() }
+        guard let draft else { return }
+        if isDrafting { draftPending = true; return }
+        isDrafting = true
+        isRendering = true
+        let recipe = recipe, wanted = generation
+        Task {
+            let image = await Task.detached(priority: .userInitiated) {
+                PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe))
+            }.value
+            // Never cover a sharp picture of the same or a newer state with a draft.
+            if let image, wanted > self.shownGeneration || (wanted == self.shownGeneration && !self.shownIsSharp) {
+                self.preview = image
+                self.shownGeneration = wanted
+                self.shownIsSharp = false
+            }
+            self.isDrafting = false
+            if self.draftPending {
+                self.draftPending = false
+                self.renderDraft()
+            }
+        }
+    }
+
+    private func renderSharp(generation wanted: Int) async {
+        guard let analysis else { return }
+        let recipe = recipe, source = erasedSource ?? previewSource
+        let image = await Task.detached(priority: .userInitiated) {
+            PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe))
+        }.value
+        guard !Task.isCancelled, let image, wanted >= self.shownGeneration else { return }
+        preview = image
+        shownGeneration = wanted
+        shownIsSharp = true
+        if wanted == generation { isRendering = false }
     }
 
     /// Renders the edits at full resolution.

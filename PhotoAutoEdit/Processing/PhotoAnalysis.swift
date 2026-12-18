@@ -204,3 +204,39 @@ extension CIImage {
                                                        y: size.height / extent.height))
     }
 }
+
+extension PhotoAnalysis {
+    /// The same analysis for a copy of the photo scaled by `factor`: used for the fast,
+    /// smaller preview while a slider is being dragged.
+    func scaled(by factor: CGFloat) -> PhotoAnalysis {
+        let t = CGAffineTransform(scaleX: factor, y: factor)
+        func points(_ list: [CGPoint]) -> [CGPoint] { list.map { $0.applying(t) } }
+        var result = self
+        result.size = CGSize(width: (size.width * factor).rounded(), height: (size.height * factor).rounded())
+        result.faces = faces.map { face in
+            var f = face
+            f.bounds = face.bounds.applying(t)
+            f.leftEye = points(face.leftEye)
+            f.rightEye = points(face.rightEye)
+            f.nose = points(face.nose)
+            f.innerLips = points(face.innerLips)
+            f.outerLips = points(face.outerLips)
+            f.contour = points(face.contour)
+            return f
+        }
+        result.bodies = bodies.map { body in
+            var b = body
+            b.joints = body.joints.mapValues { $0.applying(t) }
+            return b
+        }
+        result.personMask = personMask?.scaled(to: result.size)
+        result.mainPersonMask = mainPersonMask?.scaled(to: result.size)
+        result.otherPeopleMask = otherPeopleMask?.scaled(to: result.size)
+        result.personBitmap = personBitmap.map { bitmap in
+            var b = bitmap
+            b.imageSize = result.size
+            return b
+        }
+        return result
+    }
+}
