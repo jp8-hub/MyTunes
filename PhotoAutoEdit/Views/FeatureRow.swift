@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// One edit: an on/off switch plus a slider that shows its exact value, such as "-20".
 struct FeatureRow: View {
@@ -20,7 +21,7 @@ struct FeatureRow: View {
                 Text(feature.title)
                 Spacer()
                 if setting.amount != 0 {
-                    Button("Reset") { setting.amount = 0 }
+                    Button("Reset") { reset() }
                         .font(.caption)
                         .buttonStyle(.borderless)
                 }
@@ -29,11 +30,12 @@ struct FeatureRow: View {
                     .foregroundStyle(setting.amount == 0 ? .tertiary : .secondary)
                     .frame(minWidth: 40, alignment: .trailing)
             }
-            Slider(value: Binding(get: { setting.amount },
-                                  set: { setting = FeatureSetting(enabled: true, amount: abs($0) < 0.02 ? 0 : $0,
-                                                                  option: setting.option) }),
+            Slider(value: Binding(get: { setting.amount }, set: { setAmount($0) }),
                    in: feature.range, step: 0.01)
                 .tint(Theme.blush)
+                // Double-tap the slider to put it back to 0.
+                .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
+                .accessibilityAction(named: "Reset to 0") { reset() }
             if let ends = feature.endLabels {
                 HStack {
                     Text(ends.minus)
@@ -48,6 +50,23 @@ struct FeatureRow: View {
             }
         }
     }
+
+    /// Sets the value, snapping to 0 near the middle, with a light tap when it reaches 0.
+    private func setAmount(_ raw: Double) {
+        let value = abs(raw) < 0.02 ? 0 : raw
+        let old = setting.amount
+        setting = FeatureSetting(enabled: true, amount: value, option: setting.option)
+        // Reaching or crossing 0 gives a small haptic click, like other photo apps.
+        if old != 0 && (value == 0 || (old < 0) != (value < 0)) { Self.haptic.impactOccurred() }
+    }
+
+    private func reset() {
+        guard setting.amount != 0 else { return }
+        setting = FeatureSetting(enabled: true, amount: 0, option: setting.option)
+        Self.haptic.impactOccurred()
+    }
+
+    private static let haptic = UIImpactFeedbackGenerator(style: .light)
 
     private var shadePicker: some View {
         HStack(spacing: 12) {

@@ -18,10 +18,30 @@ final class EditSession: ObservableObject, Identifiable {
     @Published var recipe: EditRecipe {
         didSet {
             if recipe.isActive(.removePeople) != oldValue.isActive(.removePeople) { scheduleErase() } else { scheduleRender() }
+            recordChange()
         }
     }
     /// Areas the user painted over with the erase brush.
-    @Published private(set) var strokes: [BrushStroke] = []
+    @Published private(set) var strokes: [BrushStroke] = [] { didSet { recordChange() } }
+    /// The part of the photo to keep, or nil for the whole photo.
+    @Published var crop: CropSettings = CropSettings() { didSet { recordChange() } }
+    /// The recipe the photo started with, after MyTune was applied. Used to spot what the user changed.
+    @Published private(set) var autoRecipe: EditRecipe?
+    /// A short note on what MyTune did to this photo, such as "dark photo, so +65 brightness".
+    @Published private(set) var appliedNote: String?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+
+    /// Everything the user can undo: edits, brush strokes and crop.
+    private struct Snapshot: Equatable {
+        var recipe: EditRecipe
+        var strokes: [BrushStroke]
+        var crop: CropSettings
+    }
+    private var history: [Snapshot] = []
+    private var historyIndex = 0
+    private var isRestoring = false
+    private var recordTask: Task<Void, Never>?
     @Published private(set) var preview: UIImage?
     @Published private(set) var isAnalyzing = true
     @Published private(set) var isRendering = false
@@ -32,7 +52,8 @@ final class EditSession: ObservableObject, Identifiable {
     private var renderTask: Task<Void, Never>?
     private var eraseTask: Task<Void, Never>?
 
-    init(image: UIImage, recipe: EditRecipe) {
+    /// - Parameter isAutoEdit: true when the recipe is the user's MyTune, applied to a new photo.
+    init(image: UIImage, recipe: EditRecipe, isAutoEdit: Bool = false) {
         original = image
         self.recipe = recipe
         previewSource = CIImage(image: image.resized(maxSide: 1600)) ?? CIImage()
@@ -52,8 +73,20 @@ final class EditSession: ObservableObject, Identifiable {
                 let matched = await Task.detached(priority: .userInitiated) {
                     LookMatcher.match(source, recipe: start, target: target)
                 }.value
-                if self.recipe == start { self.recipe = matched }
+                if self.recipe == start {
+                    self.isRestoring = true
+                    self.recipe = matched
+                    self.isRestoring = false
+                }
             }
+            if isAutoEdit {
+                self.autoRecipe = self.recipe
+                self.appliedNote = MyTuneSummary.appliedNote(learned: recipe, applied: self.recipe, available: self.available)
+            }
+            // Undo history starts here, after MyTune was applied.
+            self.history = [self.snapshot]
+            self.historyIndex = 0
+            self.updateUndoState()
             self.isAnalyzing = false
             self.scheduleErase()
         }
@@ -64,11 +97,113 @@ final class EditSession: ObservableObject, Identifiable {
         LookMatcher.look(of: previewSource, recipe: recipe)
     }
 
-    static func load(from item: PhotosPickerItem, recipe: EditRecipe) async -> EditSession? {
+    static func load(from item: PhotosPickerItem, recipe: EditRecipe, isAutoEdit: Bool = false) async -> EditSession? {
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data) else { return nil }
-        return EditSession(image: image.resized(maxSide: 4096), recipe: recipe)
+        return EditSession(image: image.resized(maxSide: 4096), recipe: recipe, isAutoEdit: isAutoEdit)
     }
+
+    func dismissAppliedNote() { appliedNote = nil }
+
+    // MARK: Undo and redo
+
+    private var snapshot: Snapshot { Snapshot(recipe: recipe, strokes: strokes, crop: crop) }
+
+    /// Called on every change. Waits until the user pauses, so one slider drag is one undo step.
+    private func recordChange() {
+        guard !isRestoring, !history.isEmpty else { return }
+        canUndo = true
+        recordTask?.cancel()
+        recordTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            self.commitHistory()
+        }
+    }
+
+    private func commitHistory() {
+        recordTask?.cancel()
+        recordTask = nil
+        let current = snapshot
+        guard !history.isEmpty, current != history[historyIndex] else { updateUndoState(); return }
+        history = Array(history.prefix(historyIndex + 1)) + [current]
+        // Keep the last 100 steps.
+        if history.count > 100 { history.removeFirst(history.count - 100) }
+        historyIndex = history.count - 1
+        updateUndoState()
+    }
+
+    private func updateUndoState() {
+        canUndo = historyIndex > 0 || (!history.isEmpty && snapshot != history[historyIndex])
+        canRedo = historyIndex < history.count - 1
+    }
+
+    func undo() {
+        commitHistory()
+        guard historyIndex > 0 else { return }
+        historyIndex -= 1
+        restore(history[historyIndex])
+    }
+
+    func redo() {
+        commitHistory()
+        guard historyIndex < history.count - 1 else { return }
+        historyIndex += 1
+        restore(history[historyIndex])
+    }
+
+    private func restore(_ state: Snapshot) {
+        isRestoring = true
+        let strokesChanged = state.strokes != strokes
+        recipe = state.recipe
+        strokes = state.strokes
+        crop = state.crop
+        isRestoring = false
+        if strokesChanged { scheduleErase() }
+        updateUndoState()
+    }
+
+    /// The edits the user changed after MyTune was applied, as (feature, MyTune's value, new value).
+    var changesFromMyTune: [(feature: EditFeature, from: Double, to: Double)] {
+        guard let autoRecipe else { return [] }
+        return EditFeature.allCases.compactMap { feature in
+            guard feature.isSliderOnly, available.contains(feature) else { return nil }
+            let from = autoRecipe.amount(feature), to = recipe.amount(feature)
+            return abs(from - to) >= 0.05 ? (feature, from, to) : nil
+        }
+    }
+
+    /// After the user saved changes they want to keep: MyTune remembers them for next time.
+    func learnedProfile(from profile: EditRecipe) -> EditRecipe {
+        var updated = profile
+        for change in changesFromMyTune {
+            var setting = updated[change.feature]
+            // Light and colour adapt to each photo, so remember the change on top of the usual value.
+            let usual = LookTarget.features.contains(change.feature) ? setting.amount + (change.to - change.from) : change.to
+            setting.amount = min(max(usual, change.feature.range.lowerBound), change.feature.range.upperBound)
+            setting.enabled = true
+            setting.option = recipe[change.feature].option
+            updated[change.feature] = setting
+        }
+        // The learned look moves a third of the way to this photo, as if it were one more test photo.
+        if var target = updated.lookTarget {
+            let look = currentLook()
+            for feature in LookTarget.features where changesFromMyTune.contains(where: { $0.feature == feature }) {
+                let measured = LookTarget.measured(look, for: feature)
+                switch feature {
+                case .exposure: target.brightness = target.brightness.map { $0 + (measured - $0) / 3 }
+                case .contrast: target.contrast = target.contrast.map { $0 + (measured - $0) / 3 }
+                case .warmth: target.warmth = target.warmth.map { $0 + (measured - $0) / 3 }
+                default: target.colourfulness = target.colourfulness.map { $0 + (measured - $0) / 3 }
+                }
+            }
+            updated.lookTarget = target
+        }
+        return updated
+    }
+
+    /// Marks the current edits as MyTune's, so they are not offered for learning again.
+    func markLearned() { autoRecipe = recipe }
 
     // MARK: Erase brush
 
@@ -148,19 +283,37 @@ final class EditSession: ObservableObject, Identifiable {
 
     /// Renders the edits at full resolution.
     func renderFullSize() async -> UIImage? {
-        let recipe = recipe, strokes = strokes
+        let recipe = recipe, strokes = strokes, crop = crop
         guard let source = CIImage(image: original) else { return nil }
         return await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
             let analysis = PhotoAnalysis.analyze(cg)
             let base = CIImage(cgImage: cg)
             let erased = PhotoEditor.erase(base, analysis: analysis, removePeople: recipe.isActive(.removePeople), strokes: strokes)
-            return PhotoEditor.makeUIImage(PhotoEditor.render(erased, analysis: analysis, recipe: recipe))
+            let edited = PhotoEditor.render(erased, analysis: analysis, recipe: recipe)
+            return PhotoEditor.makeUIImage(crop.apply(to: edited))
         }.value
+    }
+
+    /// Renders at full size and writes a JPEG to a temporary file, for sharing.
+    func exportFile() async -> URL? {
+        guard let image = await renderFullSize(), let data = image.jpegData(compressionQuality: 0.92) else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("MyTune-\(Int(Date().timeIntervalSince1970)).jpg")
+        do { try data.write(to: url); return url } catch { return nil }
     }
 }
 
 extension UIImage {
+    /// The part of the image inside the crop (no copy of the pixels).
+    func cropped(to crop: CropSettings) -> UIImage {
+        guard crop.isCropped, let cg = cgImage else { return self }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let rect = CGRect(x: crop.rect.minX * w, y: crop.rect.minY * h,
+                          width: crop.rect.width * w, height: crop.rect.height * h).integral
+        guard let part = cg.cropping(to: rect) else { return self }
+        return UIImage(cgImage: part, scale: scale, orientation: .up)
+    }
+
     /// Returns an upright copy no bigger than `maxSide` pixels on its longest side.
     func resized(maxSide: CGFloat) -> UIImage {
         let pixelSize = CGSize(width: size.width * scale, height: size.height * scale)

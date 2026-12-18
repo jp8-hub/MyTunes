@@ -5,18 +5,35 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var store: ProfileStore
     @State private var pickerItem: PhotosPickerItem?
+    @State private var batchItems: [PhotosPickerItem] = []
+    @State private var batch: BatchJob?
     @State private var session: EditSession?
     @State private var isLoading = false
+
+    /// Several photos to edit at once.
+    struct BatchJob: Hashable {
+        let id = UUID()
+        let items: [PhotosPickerItem]
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let profile = store.profile {
+                    Section {
+                        MyTuneCard(profile: profile)
+                    }
+                }
+
                 Section {
                     PhotosPicker(selection: $pickerItem, matching: .images) {
                         Label(isLoading ? "Loading…" : "Edit a photo", systemImage: "wand.and.stars")
                             .font(.headline)
                     }
                     .disabled(isLoading)
+                    PhotosPicker(selection: $batchItems, maxSelectionCount: 30, matching: .images) {
+                        Label("Edit several photos at once", systemImage: "square.stack.3d.up")
+                    }
                 } footer: {
                     Text("Your MyTune is applied automatically. You can still change anything afterwards.")
                 }
@@ -45,13 +62,21 @@ struct HomeView: View {
             .navigationDestination(item: $session) { session in
                 PhotoResultView(session: session)
             }
+            .navigationDestination(item: $batch) { job in
+                BatchView(items: job.items, recipe: store.recipeForNewPhoto())
+            }
+        }
+        .onChange(of: batchItems) { _, items in
+            guard !items.isEmpty else { return }
+            batch = BatchJob(items: items)
+            batchItems = []
         }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             isLoading = true
             let recipe = store.recipeForNewPhoto()
             Task {
-                session = await EditSession.load(from: item, recipe: recipe)
+                session = await EditSession.load(from: item, recipe: recipe, isAutoEdit: true)
                 isLoading = false
                 pickerItem = nil
             }
@@ -61,24 +86,80 @@ struct HomeView: View {
 
 /// The edited photo, with manual touch-ups and saving.
 struct PhotoResultView: View {
+    @EnvironmentObject private var store: ProfileStore
     @ObservedObject var session: EditSession
     @State private var isSaving = false
+    @State private var isSharing = false
     @State private var savedMessage: String?
+    @State private var shareFile: URL?
+    @State private var askToRemember = false
 
     var body: some View {
         EditorView(session: session)
             .navigationTitle("Your photo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { share() } label: {
+                        if isSharing { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
+                    }
+                    .disabled(isSharing || isSaving || session.isAnalyzing)
+                    .accessibilityLabel("Share")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "Saving…" : "Save") { save() }
-                        .disabled(isSaving || session.isAnalyzing)
+                        .disabled(isSaving || isSharing || session.isAnalyzing)
                 }
             }
             .alert(savedMessage ?? "", isPresented: Binding(get: { savedMessage != nil },
-                                                            set: { if !$0 { savedMessage = nil } })) {
+                                                            set: { if !$0 { savedMessage = nil; offerToRemember() } })) {
                 Button("OK", role: .cancel) {}
             }
+            .sheet(isPresented: Binding(get: { shareFile != nil }, set: { if !$0 { shareFile = nil; offerToRemember() } })) {
+                ShareSheet(items: shareFile.map { [$0] } ?? [])
+            }
+            .alert("Remember this for your next photos?", isPresented: $askToRemember) {
+                Button("Just this photo", role: .cancel) { session.markLearned() }
+                Button("Remember") {
+                    if let profile = store.profile {
+                        store.profile = session.learnedProfile(from: profile)
+                    }
+                    session.markLearned()
+                }
+                .keyboardShortcut(.defaultAction)
+            } message: {
+                Text(changesText)
+            }
+    }
+
+    /// "You changed: Waist −30 → −50, Brightness +20 → +40."
+    private var changesText: String {
+        func shown(_ value: Double) -> String {
+            let v = Int((value * 100).rounded())
+            return v > 0 ? "+\(v)" : "\(v)"
+        }
+        let parts = session.changesFromMyTune.prefix(5).map { "\($0.feature.title) \(shown($0.from)) → \(shown($0.to))" }
+        let more = session.changesFromMyTune.count > 5 ? " and more" : ""
+        return "You changed " + parts.joined(separator: ", ") + more + ". MyTune can use this from now on."
+    }
+
+    /// After saving or sharing: if the user changed MyTune's edits, ask whether to keep learning from them.
+    private func offerToRemember() {
+        guard store.profile != nil, !session.changesFromMyTune.isEmpty else { return }
+        // Let the alert or share sheet finish closing first.
+        Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            askToRemember = true
+        }
+    }
+
+    private func share() {
+        isSharing = true
+        Task {
+            shareFile = await session.exportFile()
+            if shareFile == nil { savedMessage = "Sorry, the photo couldn't be prepared for sharing." }
+            isSharing = false
+        }
     }
 
     private func save() {
@@ -98,4 +179,40 @@ struct PhotoResultView: View {
 extension EditSession: Hashable {
     nonisolated static func == (lhs: EditSession, rhs: EditSession) -> Bool { lhs.id == rhs.id }
     nonisolated func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// "Your MyTune": what the app learned from the test photos, in plain words.
+struct MyTuneCard: View {
+    let profile: EditRecipe
+    @State private var expanded = false
+
+    var body: some View {
+        let lines = MyTuneSummary.lines(for: profile)
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Your MyTune", systemImage: "sparkles")
+                .font(.headline)
+                .foregroundStyle(Theme.blush)
+            Text(MyTuneSummary.headline(for: profile))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            ForEach(Array(lines.prefix(expanded ? lines.count : 4).enumerated()), id: \.offset) { _, line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: line.group.systemImage)
+                        .font(.caption)
+                        .foregroundStyle(Theme.blush)
+                        .frame(width: 18)
+                    Text(line.text)
+                }
+                .font(.subheadline)
+            }
+            if lines.count > 4 {
+                Button(expanded ? "Show less" : "Show all \(lines.count)") {
+                    withAnimation { expanded.toggle() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 6)
+    }
 }
