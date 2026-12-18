@@ -1,0 +1,143 @@
+import Foundation
+
+/// The three big areas of a photo the user can switch on or off.
+enum EditGroup: String, CaseIterable, Codable, Identifiable {
+    case face, body, background
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .face: return "Face"
+        case .body: return "Body"
+        case .background: return "Background"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .face: return "face.smiling"
+        case .body: return "figure.stand"
+        case .background: return "photo"
+        }
+    }
+
+    var features: [EditFeature] { EditFeature.allCases.filter { $0.group == self } }
+}
+
+/// Every single edit the app knows. Each one can be picked or skipped.
+enum EditFeature: String, CaseIterable, Codable, Identifiable {
+    // Face
+    case smoothSkin, brightenEyes, enlargeEyes, whitenTeeth, slimFace, slimNose
+    // Body
+    case slimWaist, lengthenLegs
+    // Background / whole picture
+    case exposure, warmth, contrast, saturation, straighten, removePeople, blurBackground
+
+    var id: String { rawValue }
+
+    var group: EditGroup {
+        switch self {
+        case .smoothSkin, .brightenEyes, .enlargeEyes, .whitenTeeth, .slimFace, .slimNose: return .face
+        case .slimWaist, .lengthenLegs: return .body
+        default: return .background
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .smoothSkin: return "Smooth skin"
+        case .brightenEyes: return "Brighten eyes"
+        case .enlargeEyes: return "Bigger eyes"
+        case .whitenTeeth: return "Whiten teeth"
+        case .slimFace: return "Slim face"
+        case .slimNose: return "Slim nose"
+        case .slimWaist: return "Slim waist"
+        case .lengthenLegs: return "Longer legs"
+        case .exposure: return "Brightness"
+        case .warmth: return "Warmth"
+        case .contrast: return "Contrast"
+        case .saturation: return "Colour"
+        case .straighten: return "Straighten angle"
+        case .removePeople: return "Erase other people"
+        case .blurBackground: return "Blur background"
+        }
+    }
+
+    /// Slider range. Lighting values can go both ways, shape edits only go up.
+    var range: ClosedRange<Double> {
+        switch self {
+        case .exposure, .warmth, .contrast, .saturation: return -1...1
+        default: return 0...1
+        }
+    }
+
+    /// Features that are just on/off, with no strength slider.
+    var isSwitchOnly: Bool { self == .straighten || self == .removePeople }
+
+    var defaultSetting: FeatureSetting {
+        switch self {
+        case .smoothSkin: return .init(enabled: true, amount: 0.4)
+        case .brightenEyes: return .init(enabled: true, amount: 0.3)
+        case .whitenTeeth: return .init(enabled: true, amount: 0.3)
+        case .exposure, .warmth, .contrast, .saturation: return .init(enabled: false, amount: 0)
+        case .straighten: return .init(enabled: true, amount: 1)
+        case .removePeople: return .init(enabled: false, amount: 1)
+        default: return .init(enabled: false, amount: 0.3)
+        }
+    }
+}
+
+struct FeatureSetting: Codable, Equatable {
+    var enabled: Bool
+    var amount: Double
+}
+
+/// A full set of edit choices. Used both as the learned preference profile
+/// and as the edits for one photo.
+struct EditRecipe: Codable, Equatable {
+    var features: [String: FeatureSetting] = [:]
+    var groupEnabled: [String: Bool] = [:]
+
+    static var starter: EditRecipe {
+        var recipe = EditRecipe()
+        for feature in EditFeature.allCases { recipe[feature] = feature.defaultSetting }
+        for group in EditGroup.allCases { recipe.setGroup(group, enabled: true) }
+        return recipe
+    }
+
+    subscript(feature: EditFeature) -> FeatureSetting {
+        get { features[feature.rawValue] ?? feature.defaultSetting }
+        set { features[feature.rawValue] = newValue }
+    }
+
+    func isGroupEnabled(_ group: EditGroup) -> Bool { groupEnabled[group.rawValue] ?? true }
+
+    mutating func setGroup(_ group: EditGroup, enabled: Bool) { groupEnabled[group.rawValue] = enabled }
+
+    /// True when this edit should actually be applied to the photo.
+    func isActive(_ feature: EditFeature) -> Bool {
+        guard isGroupEnabled(feature.group) else { return false }
+        let setting = self[feature]
+        return setting.enabled && (feature.isSwitchOnly || setting.amount != 0)
+    }
+
+    /// Strength of an edit, or 0 when it is switched off.
+    func amount(_ feature: EditFeature) -> Double { isActive(feature) ? self[feature].amount : 0 }
+
+    /// Learns a profile from the edits the user made on their test photos.
+    /// An edit is kept when it was used on most of the photos, at the average strength used.
+    static func learned(from examples: [EditRecipe]) -> EditRecipe {
+        guard !examples.isEmpty else { return .starter }
+        var result = EditRecipe.starter
+        for feature in EditFeature.allCases {
+            let used = examples.filter { $0[feature].enabled }
+            let enabled = used.count * 2 > examples.count
+            let amount = used.isEmpty
+                ? feature.defaultSetting.amount
+                : used.map { $0[feature].amount }.reduce(0, +) / Double(used.count)
+            result[feature] = FeatureSetting(enabled: enabled, amount: amount)
+        }
+        return result
+    }
+}

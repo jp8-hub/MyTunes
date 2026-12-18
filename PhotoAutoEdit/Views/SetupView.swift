@@ -1,0 +1,76 @@
+import PhotosUI
+import SwiftUI
+
+/// First run: the user edits 3 test photos the way they like, and the app
+/// learns a preference profile from them.
+struct SetupView: View {
+    @EnvironmentObject private var store: ProfileStore
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var session: EditSession?
+    @State private var finished: [EditRecipe] = []
+    @State private var isLoading = false
+
+    private let photoCount = 3
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let session {
+                    EditorView(session: session)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(finished.count + 1 == photoCount ? "Finish" : "Next photo") {
+                                    finishPhoto(session)
+                                }
+                            }
+                        }
+                } else {
+                    intro
+                }
+            }
+            .navigationTitle("Test photo \(min(finished.count + 1, photoCount)) of \(photoCount)")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            isLoading = true
+            // Each new test photo starts from the choices made on the previous one.
+            let startRecipe = finished.last ?? .starter
+            Task {
+                session = await EditSession.load(from: item, recipe: startRecipe)
+                isLoading = false
+                pickerItem = nil
+            }
+        }
+    }
+
+    private var intro: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(.tint)
+            Text(finished.isEmpty ? "Show me your style" : "Great, next one")
+                .font(.title.bold())
+            Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your style automatically.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal)
+            PhotosPicker(selection: $pickerItem, matching: .images) {
+                Label(isLoading ? "Loading…" : "Choose test photo \(finished.count + 1)", systemImage: "photo.on.rectangle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.horizontal)
+            .disabled(isLoading)
+            Spacer()
+        }
+    }
+
+    private func finishPhoto(_ session: EditSession) {
+        finished.append(session.recipe)
+        self.session = nil
+        if finished.count >= photoCount {
+            store.profile = EditRecipe.learned(from: finished)
+        }
+    }
+}
