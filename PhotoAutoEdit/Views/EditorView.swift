@@ -28,31 +28,145 @@ struct EditorView: View {
     @State private var currentStroke: [CGPoint] = []
     @State private var suggestion: BackgroundSuggestion?
     @State private var isSuggesting = false
+    /// Tools swiped away: only the photo, full size.
+    @State private var toolsHidden = false
+    /// Pinch zoom and pan of the photo (1 = whole photo fits).
+    @State private var zoom: CGFloat = 1
+    @State private var zoomAtStart: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    @State private var panAtStart: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 0) {
             photo
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
+                .clipped()
+                .overlay(alignment: .bottom) { if toolsHidden { showToolsButton } }
 
-            Picker("Area", selection: $tab) {
-                ForEach(EditorTab.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .tint(Theme.blush)
-            .padding()
+            if !toolsHidden {
+                VStack(spacing: 0) {
+                    toolsHandle
+                    Picker("Area", selection: $tab) {
+                        ForEach(EditorTab.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .tint(Theme.blush)
+                    .padding(.horizontal)
+                    .padding(.bottom, 12)
 
-            ScrollView {
-                Group {
-                    if let group = tab.group { controls(for: group) } else { cropControls }
+                    ScrollView {
+                        Group {
+                            if let group = tab.group { controls(for: group) } else { cropControls }
+                        }
+                        .padding(.horizontal)
+                    }
+                    .frame(height: 300)
                 }
-                .padding(.horizontal)
+                .background(Theme.paper)
+                .transition(.move(edge: .bottom))
             }
-            .frame(height: 300)
         }
-        .background(Theme.paper)
+        .background(toolsHidden ? Color.black : Theme.paper)
+        .animation(.spring(response: 0.35, dampingFraction: 0.88), value: toolsHidden)
         .onChange(of: tab) { _, newTab in
-            if newTab == .crop { eraseMode = false }
+            if newTab == .crop { eraseMode = false; resetZoom() }
+        }
+        .onChange(of: eraseMode) { _, erasing in if erasing { resetZoom() } }
+    }
+
+    // MARK: Hiding the tools, zoom
+
+    /// A grab handle: tap it or swipe it down to see only the photo.
+    private var toolsHandle: some View {
+        VStack(spacing: 4) {
+            Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 40, height: 5)
+            Image(systemName: "chevron.compact.down").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .contentShape(Rectangle())
+        .onTapGesture { toolsHidden = true }
+        .gesture(DragGesture(minimumDistance: 10).onEnded { value in
+            if value.translation.height > 30 { toolsHidden = true }
+        })
+        .accessibilityElement()
+        .accessibilityLabel("Hide tools")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { toolsHidden = true }
+    }
+
+    private var showToolsButton: some View {
+        Button { toolsHidden = false } label: {
+            Label("Tools", systemImage: "chevron.up")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.ultraThinMaterial.opacity(0.9), in: Capsule())
+                .environment(\.colorScheme, .dark)
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 12)
+        .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { value in
+            if value.translation.height < -20 { toolsHidden = false }
+        })
+    }
+
+    private var canZoom: Bool { !eraseMode && !isCropping }
+
+    private func resetZoom() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            zoom = 1; zoomAtStart = 1; pan = .zero; panAtStart = .zero
+        }
+    }
+
+    /// Keeps the zoomed photo covering the view, so it can never be pushed out of sight.
+    private func clampedPan(_ proposed: CGSize, zoom: CGFloat, fitted: CGRect, view: CGSize) -> CGSize {
+        let maxX = max(0, (fitted.width * zoom - view.width) / 2)
+        let maxY = max(0, (fitted.height * zoom - view.height) / 2)
+        return CGSize(width: min(max(proposed.width, -maxX), maxX), height: min(max(proposed.height, -maxY), maxY))
+    }
+
+    private func zoomGesture(fitted: CGRect, view: CGSize) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                zoom = min(max(zoomAtStart * value.magnification, 1), 6)
+                pan = clampedPan(pan, zoom: zoom, fitted: fitted, view: view)
+            }
+            .onEnded { _ in
+                zoomAtStart = zoom
+                panAtStart = pan
+                if zoom < 1.05 { resetZoom() }
+            }
+    }
+
+    private func panGesture(fitted: CGRect, view: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                guard zoom > 1 else { return }
+                pan = clampedPan(CGSize(width: panAtStart.width + value.translation.width,
+                                        height: panAtStart.height + value.translation.height),
+                                 zoom: zoom, fitted: fitted, view: view)
+            }
+            .onEnded { _ in panAtStart = pan }
+    }
+
+    /// Double-tap: zoom in to where the finger is, or back out.
+    private func doubleTapZoom(fitted: CGRect, view: CGSize) -> some Gesture {
+        SpatialTapGesture(count: 2).onEnded { value in
+            if zoom > 1 { resetZoom(); return }
+            let target: CGFloat = 2.5
+            let centre = CGPoint(x: view.width / 2, y: view.height / 2)
+            let proposed = CGSize(width: (centre.x - value.location.x) * target,
+                                  height: (centre.y - value.location.y) * target)
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                zoom = target
+                pan = clampedPan(proposed, zoom: target, fitted: fitted, view: view)
+            }
+            zoomAtStart = target
+            panAtStart = pan
         }
     }
 
@@ -78,6 +192,8 @@ struct EditorView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(zoom)
+                    .offset(pan)
                 if isCropping {
                     cropOverlay(fitted: fitted)
                 }
@@ -118,11 +234,14 @@ struct EditorView: View {
             .contentShape(Rectangle())
             .gesture(eraseMode ? brushGesture(fitted: fitted, crop: crop, width: brushWidth) : nil)
             .gesture(isCropping ? cropGesture(fitted: fitted, imageSize: full.size) : nil)
-            .simultaneousGesture(eraseMode || isCropping ? nil : compareGesture)
+            .simultaneousGesture(canZoom && zoom == 1 ? compareGesture : nil)
+            .simultaneousGesture(canZoom ? zoomGesture(fitted: fitted, view: geo.size) : nil)
+            .simultaneousGesture(canZoom && zoom > 1 ? panGesture(fitted: fitted, view: geo.size) : nil)
+            .simultaneousGesture(canZoom ? doubleTapZoom(fitted: fitted, view: geo.size) : nil)
         }
         .overlay(alignment: .bottomLeading) {
-            if !eraseMode && !isCropping {
-                Text("Hold to compare")
+            if !eraseMode && !isCropping && !toolsHidden {
+                Text(zoom > 1 ? "Double-tap to zoom out" : "Hold to compare · pinch to zoom")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .padding(8)
@@ -160,7 +279,7 @@ struct EditorView: View {
 
     @ViewBuilder
     private var appliedNote: some View {
-        if let note = session.appliedNote, !eraseMode, !isCropping {
+        if let note = session.appliedNote, !eraseMode, !isCropping, !toolsHidden {
             Button { withAnimation { session.dismissAppliedNote() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
