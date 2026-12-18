@@ -73,7 +73,8 @@ enum LookMatcher {
     static func match(_ image: CIImage, recipe: EditRecipe, target: LookTarget) -> EditRecipe {
         let base = small(image)
         var result = recipe
-        let features = LookTarget.features.filter { target.value(for: $0) != nil }
+        // A slider the user set back to 0 stays off.
+        let features = LookTarget.features.filter { target.value(for: $0) != nil && abs(recipe[$0].amount) >= 0.005 }
         guard !features.isEmpty else { return result }
         let usual = Dictionary(uniqueKeysWithValues: features.map { ($0, recipe[$0].amount) })
         for feature in features { result[feature] = FeatureSetting(enabled: true, amount: usual[feature] ?? 0, option: result[feature].option) }

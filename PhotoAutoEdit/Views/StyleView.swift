@@ -25,6 +25,10 @@ struct StyleView: View {
                     }
                 } header: {
                     Label(group.title, systemImage: group.systemImage)
+                } footer: {
+                    if group == .background, store.profile?.lookTarget != nil {
+                        Text("Brightness, warmth, contrast and colour adapt to each photo around these values: a dark photo gets more brightness, a bright one less.")
+                    }
                 }
             }
             Section {
