@@ -1,50 +1,47 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
+#if canImport(UIKit)
 import UIKit
-import Vision
+#endif
 
 /// Applies an edit recipe to a photo. Everything runs on the phone with Core Image.
 enum PhotoEditor {
     static let context = CIContext(options: [.cacheIntermediates: false])
 
-    /// - Parameters:
-    ///   - erasePoints: spots the user tapped to erase an object (normalized, bottom-left origin).
-    static func render(_ source: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe,
-                       erasePoints: [CGPoint] = []) -> CIImage {
+    /// Removes other people and brushed areas. Slow-ish, so the editor keeps the result
+    /// and only redoes it when the erase choices change.
+    static func erase(_ source: CIImage, analysis: PhotoAnalysis, removePeople: Bool,
+                      strokes: [BrushStroke]) -> CIImage {
+        var hole: CIImage?
+        if removePeople, let others = analysis.otherPeopleMask { hole = others }
+        if !strokes.isEmpty {
+            let brushed = MaskPainter(size: analysis.size).strokes(strokes)
+            hole = hole.map { brushed.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? brushed
+        }
+        guard let hole else { return source }
+        // Brushed areas may cover anyone; automatic removal never touches the main person.
+        // Either way, the fill is never copied from people.
+        let protect = strokes.isEmpty ? analysis.mainPersonMask : nil
+        return Inpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect, avoid: analysis.personMask)
+    }
+
+    /// Applies every edit except erasing (see `erase`).
+    static func render(_ source: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe) -> CIImage {
         let extent = source.extent
         var image = source
 
-        // 1. Erase other people and anything the user tapped.
-        var labels = IndexSet()
-        if recipe.isActive(.removePeople) { labels.formUnion(analysis.extraPeopleInstances()) }
-        for point in erasePoints {
-            if let label = analysis.instance(at: point) { labels.insert(label) }
-        }
-        if let mask = analysis.mask(for: labels) {
-            image = Inpainter.fill(image, hole: mask)
-        }
-
-        // 2. Face.
+        // 1. Face colour and skin.
         if recipe.isGroupEnabled(.face) {
             for face in analysis.faces {
                 image = applyFace(face, to: image, recipe: recipe, size: analysis.size)
             }
         }
 
-        // 3. Body shape (waist). Legs come later because that changes the photo's size.
-        let mainBody = analysis.bodies.max { $0.joints.count < $1.joints.count }
-        if let body = mainBody, recipe.isGroupEnabled(.body) {
-            image = applyWaist(body, to: image, amount: recipe.amount(.slimWaist))
-            image = applyShoulders(body, to: image, amount: recipe.amount(.slimShoulders))
-            image = applyArms(body, to: image, amount: recipe.amount(.slimArms))
-            image = applyButt(body, to: image, amount: recipe.amount(.biggerButt))
-        }
-
-        // 4. Background blur, keeping people sharp.
+        // 2. Background blur, keeping people sharp.
         let blur = recipe.amount(.blurBackground)
         if blur > 0, let people = analysis.personMask {
             let blurred = image.clampedToExtent()
-                .applyingGaussianBlur(sigma: Double(extent.width) * 0.012 * blur)
+                .applyingGaussianBlur(sigma: Double(max(extent.width, extent.height)) * 0.01 * blur)
                 .cropped(to: extent)
             image = image.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: blurred,
@@ -52,21 +49,20 @@ enum PhotoEditor {
             ])
         }
 
-        // 5. Lighting and colour of the whole picture.
+        // 3. Shape: real liquify moves on the face and body outline.
+        let plan = Reshaper.plan(for: analysis, recipe: recipe)
+        image = Warper.apply(plan, to: image.cropped(to: extent))
+
+        // 4. Lighting and colour of the whole picture.
         image = applyLighting(to: image, recipe: recipe)
 
-        // 6. Longer legs.
-        if let body = mainBody, recipe.isGroupEnabled(.body) {
-            image = applyLegs(body, to: image, amount: recipe.amount(.lengthenLegs))
-        }
-
-        // 7. Straighten a tilted horizon.
+        // 5. Straighten a clearly tilted horizon (this crops the edges a little).
         if recipe.isActive(.straighten), let angle = analysis.horizonAngle,
-           abs(angle) > 0.005, abs(angle) < 0.26 {
+           abs(angle) > 0.012, abs(angle) < 0.2 {
             image = image.applyingFilter("CIStraightenFilter", parameters: [kCIInputAngleKey: -angle])
-                .cropped(to: image.extent)
+                .cropped(to: extent)
         }
-        return image
+        return image.cropped(to: extent)
     }
 
     // MARK: Face
@@ -84,10 +80,28 @@ enum PhotoEditor {
                 [.ellipse(face.bounds.grown(by: 1.1))],
                 cutouts: eyeBoxes.map { .ellipse($0.grown(by: 1.8)) } + [.polygon(face.outerLips)],
                 feather: faceWidth * 0.04)
-            let smoothed = image.clampedToExtent()
-                .applyingGaussianBlur(sigma: Double(faceWidth) * 0.012)
+            // Evens out blotches, pores and fine lines but keeps real edges (nose, brows,
+            // jaw): only areas where the blurred skin is close to the original get smoothed.
+            let clamped = image.clampedToExtent()
+            let even = clamped.applyingGaussianBlur(sigma: Double(faceWidth) * 0.012).cropped(to: extent)
+            let flatAreas = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
+                .applyingFilter("CIColorMatrix", parameters: [
+                    // Grey = how different (strongest channel-ish), stretched so edges become white.
+                    "inputRVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                    "inputGVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                    "inputBVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
+                ])
+                .applyingFilter("CIColorClamp")
+                .applyingFilter("CIColorInvert")
+                .applyingGaussianBlur(sigma: Double(max(1, faceWidth * 0.004)))
                 .cropped(to: extent)
-            image = blend(smoothed, over: image, mask: skin, strength: 0.85 * smooth)
+            let skinMask = skin.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: flatAreas])
+                .cropped(to: extent)
+            image = blend(even, over: image, mask: skinMask, strength: smooth)
+            // A touch of the original grain on top, so it doesn't look plastic.
+            let grain = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.4 * smooth])
+            image = blend(grain, over: image, mask: skinMask, strength: 1)
         }
 
         let eyes = recipe.amount(.brightenEyes)
@@ -123,159 +137,7 @@ enum PhotoEditor {
             image = blend(tinted, over: image, mask: mask, strength: 0.75 * lipColour)
         }
 
-        let enlarge = recipe.amount(.enlargeEyes)
-        if enlarge > 0 {
-            for box in eyeBoxes {
-                image = image.applyingFilter("CIBumpDistortion", parameters: [
-                    kCIInputCenterKey: CIVector(cgPoint: box.center),
-                    kCIInputRadiusKey: box.width * 1.3,
-                    kCIInputScaleKey: 0.35 * enlarge
-                ]).cropped(to: extent)
-            }
-        }
-
-        let nose = recipe.amount(.slimNose)
-        if nose > 0, face.nose.count > 2 {
-            let box = face.nose.boundingBox
-            image = image.applyingFilter("CIPinchDistortion", parameters: [
-                kCIInputCenterKey: CIVector(cgPoint: box.center),
-                kCIInputRadiusKey: box.width * 1.1,
-                kCIInputScaleKey: 0.5 * nose
-            ]).cropped(to: extent)
-        }
-
-        let lips = recipe.amount(.fullerLips)
-        if lips > 0, face.outerLips.count > 2 {
-            let box = face.outerLips.boundingBox
-            image = image.applyingFilter("CIBumpDistortion", parameters: [
-                kCIInputCenterKey: CIVector(cgPoint: box.center),
-                kCIInputRadiusKey: max(box.width, box.height) * 0.75,
-                kCIInputScaleKey: 0.3 * lips
-            ]).cropped(to: extent)
-        }
-
-        let neck = recipe.amount(.slimNeck)
-        if neck > 0, let chin = face.contour.min(by: { $0.y < $1.y }) {
-            let center = CGPoint(x: chin.x, y: chin.y - face.bounds.height * 0.3)
-            image = image.applyingFilter("CIPinchDistortion", parameters: [
-                kCIInputCenterKey: CIVector(cgPoint: center),
-                kCIInputRadiusKey: faceWidth * 0.45,
-                kCIInputScaleKey: 0.4 * neck
-            ]).cropped(to: extent)
-        }
-
-        let slim = recipe.amount(.slimFace)
-        if slim > 0 {
-            let center = CGPoint(x: face.bounds.midX, y: face.bounds.minY + face.bounds.height * 0.35)
-            image = image.applyingFilter("CIPinchDistortion", parameters: [
-                kCIInputCenterKey: CIVector(cgPoint: center),
-                kCIInputRadiusKey: faceWidth * 0.75,
-                kCIInputScaleKey: 0.3 * slim
-            ]).cropped(to: extent)
-        }
         return image
-    }
-
-    // MARK: Body
-
-    private static func applyWaist(_ body: BodyInfo, to image: CIImage, amount: Double) -> CIImage {
-        guard amount > 0,
-              let left = body.joints[.leftHip], let right = body.joints[.rightHip] else { return image }
-        let hipWidth = hypot(left.x - right.x, left.y - right.y)
-        guard hipWidth > 0 else { return image }
-        var center = CGPoint(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
-        if let neck = body.joints[.neck] {
-            // The waist sits a little above the hips.
-            center.x += (neck.x - center.x) * 0.2
-            center.y += (neck.y - center.y) * 0.2
-        }
-        return image.applyingFilter("CIPinchDistortion", parameters: [
-            kCIInputCenterKey: CIVector(cgPoint: center),
-            kCIInputRadiusKey: hipWidth * 1.6,
-            kCIInputScaleKey: 0.35 * amount
-        ]).cropped(to: image.extent)
-    }
-
-    /// Pulls each shoulder's outer edge in a little.
-    private static func applyShoulders(_ body: BodyInfo, to input: CIImage, amount: Double) -> CIImage {
-        guard amount > 0, let left = body.joints[.leftShoulder], let right = body.joints[.rightShoulder] else { return input }
-        let width = hypot(left.x - right.x, left.y - right.y)
-        guard width > 0 else { return input }
-        let mid = CGPoint(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
-        var image = input
-        for shoulder in [left, right] {
-            // Slightly inside the shoulder joint, so the outline moves inward.
-            let center = CGPoint(x: shoulder.x + (mid.x - shoulder.x) * 0.2, y: shoulder.y + (mid.y - shoulder.y) * 0.2)
-            image = image.applyingFilter("CIPinchDistortion", parameters: [
-                kCIInputCenterKey: CIVector(cgPoint: center),
-                kCIInputRadiusKey: width * 0.35,
-                kCIInputScaleKey: 0.4 * amount
-            ]).cropped(to: input.extent)
-        }
-        return image
-    }
-
-    /// Slims upper and lower arms. Works from the front and from the side.
-    private static func applyArms(_ body: BodyInfo, to input: CIImage, amount: Double) -> CIImage {
-        guard amount > 0 else { return input }
-        let chains: [[VNHumanBodyPoseObservation.JointName]] = [
-            [.leftShoulder, .leftElbow, .leftWrist],
-            [.rightShoulder, .rightElbow, .rightWrist]
-        ]
-        var image = input
-        for chain in chains {
-            for (from, to) in zip(chain, chain.dropFirst()) {
-                guard let a = body.joints[from], let b = body.joints[to] else { continue }
-                let length = hypot(a.x - b.x, a.y - b.y)
-                guard length > 0 else { continue }
-                // Two pinches along each arm section so the whole length gets slimmer.
-                for t in [0.33, 0.67] {
-                    let center = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-                    image = image.applyingFilter("CIPinchDistortion", parameters: [
-                        kCIInputCenterKey: CIVector(cgPoint: center),
-                        kCIInputRadiusKey: length * 0.35,
-                        kCIInputScaleKey: 0.3 * amount
-                    ]).cropped(to: input.extent)
-                }
-            }
-        }
-        return image
-    }
-
-    /// Gently enlarges the area around the hips and bottom.
-    private static func applyButt(_ body: BodyInfo, to image: CIImage, amount: Double) -> CIImage {
-        guard amount > 0 else { return image }
-        let hips = [body.joints[.leftHip], body.joints[.rightHip], body.joints[.root]].compactMap { $0 }
-        guard !hips.isEmpty else { return image }
-        let center = hips.center
-        // Size it from the torso so it also works from the side, where the hips overlap.
-        let torso = body.joints[.neck].map { hypot($0.x - center.x, $0.y - center.y) } ?? image.extent.height * 0.2
-        let target = CGPoint(x: center.x, y: center.y - torso * 0.12)
-        return image.applyingFilter("CIBumpDistortion", parameters: [
-            kCIInputCenterKey: CIVector(cgPoint: target),
-            kCIInputRadiusKey: torso * 0.45,
-            kCIInputScaleKey: 0.3 * amount
-        ]).cropped(to: image.extent)
-    }
-
-    /// Stretches everything below the hips, which makes the legs look longer.
-    /// The photo gets a little taller.
-    private static func applyLegs(_ body: BodyInfo, to image: CIImage, amount: Double) -> CIImage {
-        guard amount > 0,
-              let left = body.joints[.leftHip], let right = body.joints[.rightHip],
-              body.joints[.leftKnee] != nil || body.joints[.rightKnee] != nil else { return image }
-        let extent = image.extent
-        let hipY = (left.y + right.y) / 2 - extent.minY
-        guard hipY > extent.height * 0.1, hipY < extent.height * 0.9 else { return image }
-        let stretch = 1 + 0.12 * amount
-        let lower = image.cropped(to: CGRect(x: extent.minX, y: extent.minY, width: extent.width, height: hipY))
-            .transformed(by: CGAffineTransform(translationX: 0, y: -extent.minY))
-            .transformed(by: CGAffineTransform(scaleX: 1, y: stretch))
-        let upper = image.cropped(to: CGRect(x: extent.minX, y: extent.minY + hipY,
-                                             width: extent.width, height: extent.height - hipY))
-            .transformed(by: CGAffineTransform(translationX: 0, y: -extent.minY + hipY * (stretch - 1)))
-        let newExtent = CGRect(x: 0, y: 0, width: extent.width, height: extent.height + hipY * (stretch - 1))
-        return upper.composited(over: lower).cropped(to: newExtent)
     }
 
     // MARK: Lighting
@@ -322,45 +184,10 @@ enum PhotoEditor {
         ]).cropped(to: bottom.extent)
     }
 
+    #if canImport(UIKit)
     static func makeUIImage(_ image: CIImage) -> UIImage? {
         guard let cg = context.createCGImage(image, from: image.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
-}
-
-/// Fills in the spot where something was erased, using the surrounding picture.
-/// Works well for skies, walls, grass and other plain backgrounds.
-enum Inpainter {
-    static func fill(_ image: CIImage, hole: CIImage) -> CIImage {
-        let extent = image.extent
-        let size = max(extent.width, extent.height)
-        // Grow the hole a little so the object's edges go too.
-        let grown = hole.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(3, size * 0.006)])
-            .cropped(to: extent)
-        let keep = grown.applyingFilter("CIColorInvert")
-        let clear = CIImage(color: .clear).cropped(to: extent)
-        let holed = image.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: clear,
-            kCIInputMaskImageKey: keep
-        ]).cropped(to: extent)
-
-        // Spread the surrounding colours into the hole, from coarse to fine.
-        var filled = holed.clampedToExtent()
-            .applyingGaussianBlur(sigma: Double(size) * 0.15)
-            .unpremultiplyingAlpha()
-            .settingAlphaOne(in: extent)
-            .cropped(to: extent)
-        for fraction in [0.06, 0.025, 0.01, 0.004] {
-            let layer = holed.clampedToExtent()
-                .applyingGaussianBlur(sigma: Double(size) * fraction)
-                .cropped(to: extent)
-            filled = layer.composited(over: filled)
-        }
-        let edge = grown.clampedToExtent().applyingGaussianBlur(sigma: Double(size) * 0.003).cropped(to: extent)
-        return filled.settingAlphaOne(in: extent)
-            .applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: image,
-                kCIInputMaskImageKey: edge
-            ]).cropped(to: extent)
-    }
+    #endif
 }

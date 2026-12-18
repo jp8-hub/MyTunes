@@ -1,0 +1,258 @@
+import CoreGraphics
+import CoreImage
+import Foundation
+
+/// One local "liquify" move. All positions are image pixels with the origin at the
+/// bottom left (the same as Core Image).
+struct WarpOp {
+    enum Kind {
+        /// Moves the picture around `center` by `shift` pixels along `direction`,
+        /// fading out smoothly. Used to pull an outline in or push it out.
+        case push(direction: CGVector, shift: CGFloat)
+        /// Magnifies the picture around `center` (for eyes). `strength` 0...0.5.
+        case magnify(strength: CGFloat)
+    }
+
+    var kind: Kind
+    var center: CGPoint
+    /// How far the move reaches along the move direction, on the inner side.
+    var reachInside: CGFloat
+    /// How far the move reaches along the move direction, on the outer side (behind the outline).
+    var reachOutside: CGFloat
+    /// How far the move reaches sideways (along the outline).
+    var reachAlong: CGFloat
+
+    /// Pull an outline point inwards (`direction` points into the body).
+    static func pull(_ edge: CGPoint, toward direction: CGVector, by shift: CGFloat,
+                     inside: CGFloat, outside: CGFloat, along: CGFloat) -> WarpOp {
+        WarpOp(kind: .push(direction: direction.normalized, shift: shift), center: edge,
+               reachInside: inside, reachOutside: outside, reachAlong: along)
+    }
+
+    /// Bounding box the move can affect, in bottom-left pixels.
+    var bounds: CGRect {
+        let r = max(reachInside, reachOutside, reachAlong) * 3
+        return CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)
+    }
+}
+
+/// Stretches the legs: a vertical, row-by-row re-mapping that keeps the photo's size.
+/// Rows between `footY` and `hipY` get taller; the space comes from above the head
+/// and below the feet. Bottom-left pixels.
+struct LegStretch {
+    var footY: CGFloat
+    var hipY: CGFloat
+    var headTopY: CGFloat
+    var amount: CGFloat   // 0...1
+
+    /// For an output row, the source row to read (bottom-left).
+    func sourceY(forOutput y: CGFloat, height: CGFloat) -> CGFloat {
+        let legLength = hipY - footY
+        guard legLength > 1 else { return y }
+        let wanted = legLength * 0.12 * amount
+        let fromTop = min(wanted, max(0, (height - headTopY) * 0.6))
+        let fromBottom = min(wanted - fromTop, max(0, footY * 0.6))
+        let gained = fromTop + fromBottom
+        guard gained > 0.5 else { return y }
+        // Knots: output -> source.
+        let outFoot = footY - fromBottom
+        let outHip = outFoot + legLength + gained
+        let outHead = headTopY + fromTop
+        if y <= outFoot { return outFoot > 0 ? y * footY / outFoot : y }
+        if y <= outHip { return footY + (y - outFoot) * legLength / (outHip - outFoot) }
+        if y <= outHead { return y - fromTop }
+        let topOut = height - outHead
+        return topOut > 0 ? headTopY + (y - outHead) * (height - headTopY) / topOut : y
+    }
+}
+
+/// Everything that moves pixels around (as opposed to changing their colour).
+struct WarpPlan {
+    var ops: [WarpOp] = []
+    var legs: LegStretch?
+
+    var isEmpty: Bool { ops.isEmpty && legs == nil }
+}
+
+/// Applies a `WarpPlan` on the CPU. Moves pixels without zooming or cropping
+/// the photo: everything outside the moved areas stays exactly where it was.
+enum Warper {
+    static func apply(_ plan: WarpPlan, to image: CIImage) -> CIImage {
+        guard !plan.isEmpty else { return image }
+        let extent = image.extent.integral
+        guard var bitmap = RGBABitmap(image: image, extent: extent) else { return image }
+        if !plan.ops.isEmpty { bitmap = warpLocal(bitmap, ops: plan.ops) }
+        if let legs = plan.legs { bitmap = stretchRows(bitmap, legs: legs) }
+        return bitmap.ciImage(at: extent.origin)
+    }
+
+    /// Backward mapping: every output pixel reads the source at `p + displacement(p)`.
+    private static func warpLocal(_ source: RGBABitmap, ops: [WarpOp]) -> RGBABitmap {
+        let w = source.width, h = source.height
+        let full = CGRect(x: 0, y: 0, width: w, height: h)
+        var region = CGRect.null
+        for op in ops { region = region.union(op.bounds) }
+        // Convert to top-left rows.
+        region = CGRect(x: region.minX, y: CGFloat(h) - region.maxY, width: region.width, height: region.height)
+            .intersection(full).integral
+        guard !region.isNull, region.width > 0, region.height > 0 else { return source }
+        let rx = Int(region.minX), ry = Int(region.minY), rw = Int(region.width), rh = Int(region.height)
+
+        var dx = [Float](repeating: 0, count: rw * rh)
+        var dy = [Float](repeating: 0, count: rw * rh)
+        for op in ops {
+            // Op in top-left coordinates.
+            let cx = Float(op.center.x), cy = Float(CGFloat(h) - op.center.y)
+            let opBox = CGRect(x: op.bounds.minX, y: CGFloat(h) - op.bounds.maxY,
+                               width: op.bounds.width, height: op.bounds.height).intersection(region).integral
+            guard !opBox.isNull, opBox.width > 0 else { continue }
+            let x0 = Int(opBox.minX), x1 = Int(opBox.maxX), y0 = Int(opBox.minY), y1 = Int(opBox.maxY)
+            switch op.kind {
+            case .push(let direction, let shift):
+                let nx = Float(direction.dx), ny = Float(-direction.dy)   // flip y for top-left rows
+                let tx = -ny, ty = nx
+                let inside = Float(max(op.reachInside, 1)), outside = Float(max(op.reachOutside, 1))
+                let along = Float(max(op.reachAlong, 1))
+                // Keep the move smaller than the reach so the picture never folds over.
+                let s = min(Float(shift), 0.75 * min(inside, outside))
+                for y in y0..<y1 {
+                    let py = Float(y) + 0.5 - cy
+                    var index = (y - ry) * rw + (x0 - rx)
+                    for x in x0..<x1 {
+                        let px = Float(x) + 0.5 - cx
+                        let a = px * nx + py * ny       // >0: inside the body
+                        let b = px * tx + py * ty
+                        let reach = a > 0 ? inside : outside
+                        let e = (a * a) / (2 * reach * reach) + (b * b) / (2 * along * along)
+                        if e < 9 {
+                            let f = s * expf(-e)
+                            dx[index] -= nx * f
+                            dy[index] -= ny * f
+                        }
+                        index += 1
+                    }
+                }
+            case .magnify(let strength):
+                let k = Float(min(max(strength, 0), 0.5))
+                let sigma = Float(max(op.reachInside, 1))
+                for y in y0..<y1 {
+                    let py = Float(y) + 0.5 - cy
+                    var index = (y - ry) * rw + (x0 - rx)
+                    for x in x0..<x1 {
+                        let px = Float(x) + 0.5 - cx
+                        let e = (px * px + py * py) / (2 * sigma * sigma)
+                        if e < 9 {
+                            let f = k * expf(-e)
+                            dx[index] -= px * f
+                            dy[index] -= py * f
+                        }
+                        index += 1
+                    }
+                }
+            }
+        }
+
+        var output = source
+        source.pixels.withUnsafeBufferPointer { src in
+            output.pixels.withUnsafeMutableBufferPointer { dst in
+                for y in 0..<rh {
+                    for x in 0..<rw {
+                        let i = y * rw + x
+                        let ox = dx[i], oy = dy[i]
+                        if ox * ox + oy * oy < 0.0004 { continue }
+                        let gx = rx + x, gy = ry + y
+                        sampleBilinear(src, width: w, height: h,
+                                       x: Float(gx) + ox, y: Float(gy) + oy,
+                                       into: dst, at: (gy * w + gx) * 4)
+                    }
+                }
+            }
+        }
+        return output
+    }
+
+    private static func stretchRows(_ source: RGBABitmap, legs: LegStretch) -> RGBABitmap {
+        let w = source.width, h = source.height
+        var output = source
+        let height = CGFloat(h)
+        source.pixels.withUnsafeBufferPointer { src in
+            output.pixels.withUnsafeMutableBufferPointer { dst in
+                for row in 0..<h {
+                    // Rows are top-left; the stretch is defined bottom-left.
+                    let outY = height - (CGFloat(row) + 0.5)
+                    let srcY = legs.sourceY(forOutput: outY, height: height)
+                    let srcRow = Float(height - srcY) - 0.5
+                    let r0 = max(0, min(h - 1, Int(floorf(srcRow))))
+                    let r1 = min(h - 1, r0 + 1)
+                    let t = max(0, min(1, srcRow - Float(r0)))
+                    if r0 == row && t < 0.001 { continue }
+                    let a = r0 * w * 4, b = r1 * w * 4, o = row * w * 4
+                    for i in 0..<(w * 4) {
+                        let v = Float(src[a + i]) * (1 - t) + Float(src[b + i]) * t
+                        dst[o + i] = UInt8(min(255, v + 0.5))
+                    }
+                }
+            }
+        }
+        return output
+    }
+
+    @inline(__always)
+    static func sampleBilinear(_ src: UnsafeBufferPointer<UInt8>, width w: Int, height h: Int,
+                               x: Float, y: Float, into dst: UnsafeMutableBufferPointer<UInt8>, at o: Int) {
+        let fx = min(max(x - 0.5, 0), Float(w - 1))
+        let fy = min(max(y - 0.5, 0), Float(h - 1))
+        let x0 = Int(fx), y0 = Int(fy)
+        let x1 = min(x0 + 1, w - 1), y1 = min(y0 + 1, h - 1)
+        let tx = fx - Float(x0), ty = fy - Float(y0)
+        let i00 = (y0 * w + x0) * 4, i10 = (y0 * w + x1) * 4
+        let i01 = (y1 * w + x0) * 4, i11 = (y1 * w + x1) * 4
+        for c in 0..<4 {
+            let top = Float(src[i00 + c]) * (1 - tx) + Float(src[i10 + c]) * tx
+            let bottom = Float(src[i01 + c]) * (1 - tx) + Float(src[i11 + c]) * tx
+            dst[o + c] = UInt8(min(255, top * (1 - ty) + bottom * ty + 0.5))
+        }
+    }
+}
+
+/// A photo as plain RGBA bytes, row 0 at the top.
+struct RGBABitmap {
+    var width: Int
+    var height: Int
+    var pixels: [UInt8]
+
+    static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    init(width: Int, height: Int, pixels: [UInt8]) {
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+    }
+
+    init?(image: CIImage, extent: CGRect) {
+        width = Int(extent.width)
+        height = Int(extent.height)
+        guard width > 0, height > 0 else { return nil }
+        pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let w = width
+        pixels.withUnsafeMutableBytes { buffer in
+            PhotoEditor.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: w * 4,
+                                       bounds: extent, format: .RGBA8, colorSpace: Self.colorSpace)
+        }
+    }
+
+    func ciImage(at origin: CGPoint) -> CIImage {
+        CIImage(bitmapData: Data(pixels), bytesPerRow: width * 4,
+                size: CGSize(width: width, height: height), format: .RGBA8, colorSpace: Self.colorSpace)
+            .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+    }
+}
+
+extension CGVector {
+    var normalized: CGVector {
+        let length = hypot(dx, dy)
+        return length > 0 ? CGVector(dx: dx / length, dy: dy / length) : CGVector(dx: 1, dy: 0)
+    }
+
+    init(from a: CGPoint, to b: CGPoint) { self.init(dx: b.x - a.x, dy: b.y - a.y) }
+}

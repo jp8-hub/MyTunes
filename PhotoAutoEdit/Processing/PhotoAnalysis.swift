@@ -1,5 +1,4 @@
 import CoreImage
-import UIKit
 import Vision
 
 /// One face found in the photo, with landmark points in image pixels
@@ -19,6 +18,71 @@ struct BodyInfo {
     var joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
 }
 
+/// A small grey mask kept in memory so edges can be looked up quickly.
+/// Row 0 is the top of the photo; `value(at:)` takes bottom-left image pixels.
+struct MaskBitmap {
+    var width: Int
+    var height: Int
+    var pixels: [UInt8]
+    /// Size of the photo the mask belongs to.
+    var imageSize: CGSize
+
+    func value(at point: CGPoint) -> UInt8 {
+        let x = Int(point.x / imageSize.width * CGFloat(width))
+        let y = Int((1 - point.y / imageSize.height) * CGFloat(height))
+        guard x >= 0, y >= 0, x < width, y < height else { return 0 }
+        return pixels[y * width + x]
+    }
+
+    func contains(_ point: CGPoint) -> Bool { value(at: point) > 127 }
+
+    /// Walks from `start` along `direction` and returns the first point that is
+    /// outside the mask, or nil when it stays inside for `maxDistance` pixels.
+    /// The start must be inside the mask.
+    func edge(from start: CGPoint, direction: CGVector, maxDistance: CGFloat) -> CGPoint? {
+        let length = hypot(direction.dx, direction.dy)
+        guard length > 0, contains(start) else { return nil }
+        let step = max(1, imageSize.width / CGFloat(width))
+        let ux = direction.dx / length, uy = direction.dy / length
+        var distance: CGFloat = 0
+        while distance < maxDistance {
+            distance += step
+            let point = CGPoint(x: start.x + ux * distance, y: start.y + uy * distance)
+            if !contains(point) { return CGPoint(x: start.x + ux * (distance - step / 2), y: start.y + uy * (distance - step / 2)) }
+        }
+        return nil
+    }
+
+    static func from(_ buffer: CVPixelBuffer, imageSize: CGSize) -> MaskBitmap? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let row = base.advanced(by: y * rowBytes)
+            for x in 0..<width {
+                if format == kCVPixelFormatType_OneComponent32Float {
+                    let v = row.load(fromByteOffset: x * 4, as: Float.self)
+                    pixels[y * width + x] = UInt8(max(0, min(255, v * 255)))
+                } else {
+                    pixels[y * width + x] = row.load(fromByteOffset: x, as: UInt8.self)
+                }
+            }
+        }
+        return MaskBitmap(width: width, height: height, pixels: pixels, imageSize: imageSize)
+    }
+
+    var ciImage: CIImage {
+        let data = Data(pixels)
+        let image = CIImage(bitmapData: data, bytesPerRow: width, size: CGSize(width: width, height: height),
+                            format: .L8, colorSpace: nil)
+        return image.scaled(to: imageSize)
+    }
+}
+
 /// Everything the on-device AI found in a photo. Worked out once per photo,
 /// then reused every time a slider moves.
 struct PhotoAnalysis {
@@ -27,12 +91,13 @@ struct PhotoAnalysis {
     var bodies: [BodyInfo] = []
     /// White where there are people, black elsewhere. Same size as the image.
     var personMask: CIImage?
-    /// People boxes in normalized coordinates (bottom-left origin).
-    var people: [CGRect] = []
-    /// How far the horizon is tilted, in radians.
+    /// The same person mask, in memory, for finding body outlines.
+    var personBitmap: MaskBitmap?
+    /// How far the horizon is tilted, in radians, when a horizon was found.
     var horizonAngle: Double?
-    /// Separate objects and people the photo contains, used for erasing.
-    var instances: VNInstanceMaskObservation?
+    /// The main person (white) and everyone else (white), each at image size.
+    var mainPersonMask: CIImage?
+    var otherPeopleMask: CIImage?
 
     static func analyze(_ cgImage: CGImage) -> PhotoAnalysis {
         let size = CGSize(width: cgImage.width, height: cgImage.height)
@@ -40,17 +105,15 @@ struct PhotoAnalysis {
 
         let faceRequest = VNDetectFaceLandmarksRequest()
         let poseRequest = VNDetectHumanBodyPoseRequest()
-        let humanRequest = VNDetectHumanRectanglesRequest()
-        humanRequest.upperBodyOnly = false
         let horizonRequest = VNDetectHorizonRequest()
         let segmentationRequest = VNGeneratePersonSegmentationRequest()
         segmentationRequest.qualityLevel = .accurate
         segmentationRequest.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        let instanceRequest = VNGenerateForegroundInstanceMaskRequest()
+        let instanceRequest = VNGeneratePersonInstanceMaskRequest()
 
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
         // Each request runs on its own so one failure doesn't stop the others.
-        for request in [faceRequest, poseRequest, humanRequest, horizonRequest, segmentationRequest, instanceRequest] as [VNRequest] {
+        for request in [faceRequest, poseRequest, horizonRequest, segmentationRequest, instanceRequest] as [VNRequest] {
             try? handler.perform([request])
         }
 
@@ -79,56 +142,57 @@ struct PhotoAnalysis {
             return BodyInfo(joints: joints)
         }
 
-        result.people = (humanRequest.results ?? []).map(\.boundingBox)
         result.horizonAngle = horizonRequest.results?.first.map { Double($0.angle) }
 
         if let buffer = segmentationRequest.results?.first?.pixelBuffer {
             result.personMask = CIImage(cvPixelBuffer: buffer).scaled(to: size)
+            result.personBitmap = MaskBitmap.from(buffer, imageSize: size)
         }
-        result.instances = instanceRequest.results?.first
+
+        if let people = instanceRequest.results?.first {
+            result.splitPeople(people, handler: handler)
+        }
         return result
     }
 
-    /// Which object or person (if any) sits at a normalized point (bottom-left origin).
-    func instance(at point: CGPoint) -> Int? {
-        guard let observation = instances else { return nil }
-        let buffer = observation.instanceMask
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
-        let x = min(max(Int(point.x * CGFloat(width)), 0), width - 1)
-        let y = min(max(Int((1 - point.y) * CGFloat(height)), 0), height - 1)
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
-        let label = Int(base.load(fromByteOffset: y * rowBytes + x, as: UInt8.self))
-        return label == 0 ? nil : label
-    }
-
-    /// The people who are not the main subject (the main subject is the biggest person).
-    func extraPeopleInstances() -> IndexSet {
-        guard people.count > 1 else { return [] }
-        let sorted = people.sorted { $0.width * $0.height > $1.width * $1.height }
-        let mainLabel = instance(at: CGPoint(x: sorted[0].midX, y: sorted[0].midY))
-        var labels = IndexSet()
-        for box in sorted.dropFirst() {
-            // Check a few points down the middle of the person, in case the centre misses.
-            for fraction in [0.5, 0.7, 0.3] {
-                let point = CGPoint(x: box.midX, y: box.minY + box.height * fraction)
-                if let label = instance(at: point), label != mainLabel {
-                    labels.insert(label)
-                    break
+    /// Picks the main person (big and near the middle) and collects everyone else.
+    private mutating func splitPeople(_ observation: VNInstanceMaskObservation, handler: VNImageRequestHandler) {
+        let all = observation.allInstances
+        guard !all.isEmpty else { return }
+        var best: (label: Int, score: Double)?
+        var bitmaps: [Int: MaskBitmap] = [:]
+        for label in all {
+            guard let buffer = try? observation.generateMask(forInstances: IndexSet(integer: label)),
+                  let bitmap = MaskBitmap.from(buffer, imageSize: size) else { continue }
+            bitmaps[label] = bitmap
+            var count = 0, sumX = 0, sumY = 0
+            for y in stride(from: 0, to: bitmap.height, by: 2) {
+                for x in stride(from: 0, to: bitmap.width, by: 2) where bitmap.pixels[y * bitmap.width + x] > 127 {
+                    count += 1; sumX += x; sumY += y
                 }
             }
+            guard count > 0 else { continue }
+            let cx = Double(sumX) / Double(count) / Double(bitmap.width)
+            let cy = Double(sumY) / Double(count) / Double(bitmap.height)
+            let offCentre = hypot(cx - 0.5, cy - 0.5)
+            let score = Double(count) * (1.2 - offCentre)
+            if best == nil || score > best!.score { best = (label, score) }
         }
-        return labels
+        guard let main = best?.label else { return }
+        mainPersonMask = bitmaps[main]?.ciImage
+        let others = IndexSet(all.filter { $0 != main && bitmaps[$0] != nil })
+        if !others.isEmpty, let buffer = try? observation.generateMask(forInstances: others) {
+            otherPeopleMask = MaskBitmap.from(buffer, imageSize: size)?.ciImage
+        }
     }
 
-    /// A white-on-black mask covering the given objects, at image size.
-    func mask(for labels: IndexSet) -> CIImage? {
-        guard let observation = instances, !labels.isEmpty,
-              let buffer = try? observation.generateMask(forInstances: labels) else { return nil }
-        return CIImage(cvPixelBuffer: buffer).scaled(to: size)
+    /// The main person's body: the biggest one, with enough joints found to work with.
+    var mainBody: BodyInfo? {
+        func score(_ body: BodyInfo) -> CGFloat {
+            let box = Array(body.joints.values).boundingBox
+            return (box.width + box.height) * CGFloat(min(body.joints.count, 12))
+        }
+        return bodies.filter { $0.joints.count >= 4 }.max { score($0) < score($1) }
     }
 }
 

@@ -6,6 +6,8 @@ struct EditorView: View {
     @State private var group: EditGroup = .face
     @State private var showOriginal = false
     @State private var eraseMode = false
+    /// The brush stroke being drawn right now (normalized, bottom-left origin).
+    @State private var currentStroke: [CGPoint] = []
     @State private var suggestion: BackgroundSuggestion?
     @State private var isSuggesting = false
 
@@ -36,42 +38,78 @@ struct EditorView: View {
         GeometryReader { geo in
             let image = showOriginal ? session.original : (session.preview ?? session.original)
             let fitted = fittedRect(for: image.size, in: geo.size)
+            // Brush width: about a fingertip on screen, stored relative to the photo's longer side.
+            let brushPoints: CGFloat = 32
+            let brushWidth = brushPoints / max(fitted.width, fitted.height, 1)
             ZStack {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(width: geo.size.width, height: geo.size.height)
-                if session.isAnalyzing || session.isRendering {
-                    ProgressView().tint(.white)
-                        .padding(8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .padding()
+                if eraseMode, currentStroke.count > 0 {
+                    Path { path in
+                        let points = currentStroke.map { CGPoint(x: fitted.minX + $0.x * fitted.width,
+                                                                 y: fitted.minY + (1 - $0.y) * fitted.height) }
+                        path.addLines(points)
+                        if points.count == 1, let p = points.first { path.addLine(to: p) }
+                    }
+                    .stroke(Theme.blush.opacity(0.55), style: StrokeStyle(lineWidth: brushPoints, lineCap: .round, lineJoin: .round))
+                    .allowsHitTesting(false)
+                }
+                if session.isAnalyzing || session.isRendering || session.isErasing {
+                    HStack(spacing: 6) {
+                        ProgressView().tint(.white)
+                        if session.isErasing { Text("Erasing…").font(.caption.bold()).foregroundStyle(.white) }
+                    }
+                    .padding(8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding()
                 }
                 if eraseMode {
-                    Text("Tap anything you want erased")
+                    Text("Paint over anything you want gone")
                         .font(.footnote.bold())
                         .padding(8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .frame(maxHeight: .infinity, alignment: .top)
                         .padding(.top)
+                        .allowsHitTesting(false)
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { location in
-                guard eraseMode, fitted.contains(location) else { return }
-                let x = (location.x - fitted.minX) / fitted.width
-                let y = 1 - (location.y - fitted.minY) / fitted.height
-                session.toggleErase(at: CGPoint(x: x, y: y))
-            }
-            .onLongPressGesture(minimumDuration: 0.15, maximumDistance: 30, pressing: { showOriginal = $0 }, perform: {})
+            .gesture(eraseMode ? brushGesture(fitted: fitted, width: brushWidth) : nil)
+            .simultaneousGesture(eraseMode ? nil : compareGesture)
         }
         .overlay(alignment: .bottomLeading) {
-            Text("Hold to compare")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(8)
+            if !eraseMode {
+                Text("Hold to compare")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
         }
+    }
+
+    private var compareGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.15, maximumDistance: 30)
+            .onChanged { _ in showOriginal = true }
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onEnded { _ in showOriginal = false }
+    }
+
+    private func brushGesture(fitted: CGRect, width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard fitted.width > 0, fitted.height > 0 else { return }
+                let x = min(max((value.location.x - fitted.minX) / fitted.width, 0), 1)
+                let y = min(max(1 - (value.location.y - fitted.minY) / fitted.height, 0), 1)
+                currentStroke.append(CGPoint(x: x, y: y))
+            }
+            .onEnded { _ in
+                session.addStroke(BrushStroke(points: currentStroke, width: width))
+                currentStroke = []
+            }
     }
 
     private func fittedRect(for imageSize: CGSize, in box: CGSize) -> CGRect {
@@ -92,26 +130,61 @@ struct EditorView: View {
                 Text("\(group.title) edits").font(.headline)
             }
 
-            if session.recipe.isGroupEnabled(group) {
-                ForEach(group.features) { feature in
+            if session.isAnalyzing {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Looking at your photo…").foregroundStyle(.secondary)
+                }
+            } else if session.recipe.isGroupEnabled(group) {
+                let usable = group.features.filter { session.available.contains($0) }
+                ForEach(usable) { feature in
                     featureRow(feature)
+                }
+                if usable.count < group.features.count {
+                    Text(unavailableNote(for: group))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
 
             if group == .background {
                 Divider()
-                Button {
-                    eraseMode.toggle()
-                } label: {
-                    Label(eraseMode ? "Done erasing" : "Erase clutter (tap objects)", systemImage: "eraser")
-                }
-                if !session.erasePoints.isEmpty {
-                    Button("Undo all erasing", role: .destructive) { session.erasePoints = [] }
-                }
+                eraseControls
                 suggestionArea
             }
         }
         .padding(.bottom, 24)
+    }
+
+    private func unavailableNote(for group: EditGroup) -> String {
+        let missing = group.features.filter { !session.available.contains($0) }.map(\.title)
+        return "Not available for this photo: " + missing.joined(separator: ", ") + "."
+    }
+
+    private var eraseControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: $eraseMode) {
+                Label("Erase brush", systemImage: "eraser")
+            }
+            if eraseMode || !session.strokes.isEmpty {
+                HStack {
+                    Button {
+                        session.undoStroke()
+                    } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(session.strokes.isEmpty)
+                    Spacer()
+                    Button(role: .destructive) {
+                        session.clearStrokes()
+                    } label: {
+                        Label("Clear", systemImage: "xmark.circle")
+                    }
+                    .disabled(session.strokes.isEmpty)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
     }
 
     private func featureRow(_ feature: EditFeature) -> some View {

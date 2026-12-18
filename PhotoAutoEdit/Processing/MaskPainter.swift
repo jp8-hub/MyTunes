@@ -1,6 +1,13 @@
 import CoreGraphics
 import CoreImage
 
+/// One finger stroke of the erase brush. Points are normalized 0...1 with the
+/// origin at the bottom left; the width is a fraction of the photo's longer side.
+struct BrushStroke: Equatable {
+    var points: [CGPoint]
+    var width: CGFloat
+}
+
 /// Draws soft white-on-black masks (for example "just the eyes") that limit
 /// where an edit is applied. Coordinates are image pixels, bottom-left origin.
 struct MaskPainter {
@@ -16,6 +23,37 @@ struct MaskPainter {
     enum Shape {
         case ellipse(CGRect)
         case polygon([CGPoint])
+    }
+
+    /// White where the brush strokes went, black elsewhere. Hard edged.
+    func strokes(_ strokes: [BrushStroke]) -> CIImage {
+        let width = max(1, Int(size.width * scale))
+        let height = max(1, Int(size.height * scale))
+        let empty = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return empty }
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setStrokeColor(gray: 1, alpha: 1)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        let w = CGFloat(width), h = CGFloat(height)
+        for stroke in strokes where !stroke.points.isEmpty {
+            let line = stroke.width * max(w, h)
+            let points = stroke.points.map { CGPoint(x: $0.x * w, y: $0.y * h) }
+            if points.count == 1 {
+                context.fillEllipse(in: CGRect(x: points[0].x - line / 2, y: points[0].y - line / 2, width: line, height: line))
+            } else {
+                context.setLineWidth(line)
+                context.beginPath()
+                context.addLines(between: points)
+                context.strokePath()
+            }
+        }
+        guard let cgImage = context.makeImage() else { return empty }
+        return CIImage(cgImage: cgImage).scaled(to: size)
     }
 
     /// White inside the shapes, black outside, with edges softened by `feather` pixels.

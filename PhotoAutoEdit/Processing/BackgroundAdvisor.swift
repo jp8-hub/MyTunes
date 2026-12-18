@@ -48,15 +48,15 @@ enum BackgroundAdvisor {
             changes[.saturation] = .init(enabled: true, amount: 0.3)
             reasons.append("colours look washed out, so boost them a bit")
         }
-        if let angle = analysis.horizonAngle, abs(angle) > 0.017, !current.isActive(.straighten) {
+        if let angle = analysis.horizonAngle, abs(angle) > 0.012, abs(angle) < 0.2, !current.isActive(.straighten) {
             changes[.straighten] = .init(enabled: true, amount: 1)
             reasons.append(String(format: "the horizon is tilted by about %.0f°, so straighten it", abs(angle) * 180 / .pi))
         }
-        if analysis.people.count > 1, !current.isActive(.removePeople) {
+        if analysis.otherPeopleMask != nil, !current.isActive(.removePeople) {
             changes[.removePeople] = .init(enabled: true, amount: 1)
             reasons.append("there are other people in the shot, so erase them")
         }
-        if analysis.personMask != nil, analysis.people.count == 1, !current.isActive(.blurBackground) {
+        if analysis.personMask != nil, analysis.otherPeopleMask == nil, !current.isActive(.blurBackground) {
             changes[.blurBackground] = .init(enabled: true, amount: 0.4)
             reasons.append("a soft background blur would make you stand out more")
         }

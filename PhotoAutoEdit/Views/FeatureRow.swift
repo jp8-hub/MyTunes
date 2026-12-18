@@ -6,6 +6,27 @@ struct FeatureRow: View {
     @Binding var setting: FeatureSetting
 
     var body: some View {
+        if feature.isSliderOnly { sliderOnly } else { switchAndSlider }
+    }
+
+    /// Lighting and blur: just the slider and its number. 0 = unchanged.
+    private var sliderOnly: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(feature.title)
+                Spacer()
+                Text(formatted)
+                    .monospacedDigit()
+                    .foregroundStyle(setting.amount == 0 ? .tertiary : .secondary)
+            }
+            Slider(value: Binding(get: { setting.amount },
+                                  set: { setting = FeatureSetting(enabled: true, amount: abs($0) < 0.02 ? 0 : $0, option: setting.option) }),
+                   in: feature.range, step: 0.01)
+                .tint(Theme.blush)
+        }
+    }
+
+    private var switchAndSlider: some View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle(isOn: $setting.enabled) {
                 HStack {

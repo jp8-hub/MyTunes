@@ -90,6 +90,14 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     /// The strength as a whole number from -100 to 100, the way it is shown to the user.
     func displayValue(_ amount: Double) -> Int { Int((amount * 100 * displaySign).rounded()) }
 
+    /// Features that are only a slider (no switch): 0 means unchanged.
+    var isSliderOnly: Bool {
+        switch self {
+        case .exposure, .warmth, .contrast, .saturation, .blurBackground: return true
+        default: return false
+        }
+    }
+
     /// Features that are just on/off, with no strength slider.
     var isSwitchOnly: Bool { self == .straighten || self == .removePeople }
 
@@ -98,8 +106,8 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .smoothSkin: return .init(enabled: true, amount: 0.4)
         case .brightenEyes: return .init(enabled: true, amount: 0.3)
         case .whitenTeeth: return .init(enabled: true, amount: 0.3)
-        case .exposure, .warmth, .contrast, .saturation: return .init(enabled: false, amount: 0)
-        case .straighten: return .init(enabled: true, amount: 1)
+        case .exposure, .warmth, .contrast, .saturation, .blurBackground: return .init(enabled: true, amount: 0)
+        case .straighten: return .init(enabled: false, amount: 1)
         case .removePeople: return .init(enabled: false, amount: 1)
         case .lipColour: return .init(enabled: false, amount: 0.4, option: LipShade.rose.rawValue)
         default: return .init(enabled: false, amount: 0.3)
@@ -170,6 +178,7 @@ struct EditRecipe: Codable, Equatable {
     func isActive(_ feature: EditFeature) -> Bool {
         guard isGroupEnabled(feature.group) else { return false }
         let setting = self[feature]
+        if feature.isSliderOnly { return abs(setting.amount) >= 0.005 }
         return setting.enabled && (feature.isSwitchOnly || setting.amount != 0)
     }
 
@@ -182,6 +191,14 @@ struct EditRecipe: Codable, Equatable {
         guard !examples.isEmpty else { return .starter }
         var result = EditRecipe.starter
         for feature in EditFeature.allCases {
+            if feature.isSliderOnly {
+                // Sliders: 0 means "not used". Keep the average of the photos where it was used,
+                // when it was used on most of them.
+                let values = examples.map { $0[feature].amount }.filter { abs($0) >= 0.005 }
+                let amount = values.count * 2 > examples.count ? values.reduce(0, +) / Double(values.count) : 0
+                result[feature] = FeatureSetting(enabled: true, amount: amount)
+                continue
+            }
             let used = examples.filter { $0[feature].enabled }
             let enabled = used.count * 2 > examples.count
             let amount = used.isEmpty
