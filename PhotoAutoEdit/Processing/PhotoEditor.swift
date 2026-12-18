@@ -12,12 +12,26 @@ enum PhotoEditor {
 
     static let context = CIContext(options: [.cacheIntermediates: false])
 
+    /// The AI fill (LaMa) when the model is in the app; the Mac harness turns it off to compare.
+    nonisolated(unsafe) static var useNeuralFill = true
+
     /// Removes other people and brushed areas. Slow-ish, so the editor keeps the result
     /// and only redoes it when the erase choices change.
     static func erase(_ source: CIImage, analysis: PhotoAnalysis, removePeople: Bool,
                       strokes: [BrushStroke]) -> CIImage {
         var hole: CIImage?
-        if removePeople, let others = analysis.otherPeopleMask { hole = others }
+        if removePeople, let others = analysis.otherPeopleMask {
+            hole = others
+            // The finer all-people mask catches arms, hair and feet the per-person masks miss,
+            // except around the main person.
+            if let people = analysis.personMask, let main = analysis.mainPersonMask {
+                let grow = max(source.extent.width, source.extent.height) * 0.012
+                let notMain = main.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: grow])
+                    .applyingFilter("CIColorInvert").cropped(to: source.extent)
+                let rest = people.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: notMain])
+                hole = rest.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: others])
+            }
+        }
         if !strokes.isEmpty {
             let brushed = MaskPainter(size: analysis.size).strokes(strokes)
             hole = hole.map { brushed.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? brushed
@@ -26,6 +40,9 @@ enum PhotoEditor {
         // Brushed areas may cover anyone; automatic removal never touches the main person.
         // Either way, the fill is never copied from people.
         let protect = strokes.isEmpty ? analysis.mainPersonMask : nil
+        if useNeuralFill, let filled = NeuralInpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect) {
+            return filled
+        }
         return Inpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect, avoid: analysis.personMask)
     }
 

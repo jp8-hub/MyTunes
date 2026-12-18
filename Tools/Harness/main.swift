@@ -128,9 +128,14 @@ for feature in requested {
 
 if args.count > 3, args[3].contains("removePeople") || args[3] == "all" {
     clock = Date()
+    _ = NeuralInpainter.model   // load once, not counted
+    clock = Date()
     let erased = PhotoEditor.erase(source, analysis: analysis, removePeople: true, strokes: [])
-    print("  removePeople   change \(String(format: "%.2f", difference(source, erased))), \(Int(-clock.timeIntervalSinceNow * 1000)) ms")
-    write([source, erased], to: "\(name)-removePeople.jpg")
+    print("  removePeople   change \(String(format: "%.2f", difference(source, erased))), \(Int(-clock.timeIntervalSinceNow * 1000)) ms, AI model: \(NeuralInpainter.model != nil)")
+    PhotoEditor.useNeuralFill = false
+    let oldFill = PhotoEditor.erase(source, analysis: analysis, removePeople: true, strokes: [])
+    PhotoEditor.useNeuralFill = true
+    write([source, oldFill, erased], to: "\(name)-removePeople.jpg")
 }
 
 if args.count > 4 {
@@ -143,10 +148,15 @@ if args.count > 4 {
     let width = parts.count > 1 ? Double(parts[1])! : 0.05
     let stroke = BrushStroke(points: points, width: width)
     clock = Date()
+    _ = NeuralInpainter.model
+    clock = Date()
     let erased = PhotoEditor.erase(source, analysis: analysis, removePeople: false, strokes: [stroke])
     print("  brush erase    \(Int(-clock.timeIntervalSinceNow * 1000)) ms")
+    PhotoEditor.useNeuralFill = false
+    let oldBrush = PhotoEditor.erase(source, analysis: analysis, removePeople: false, strokes: [stroke])
+    PhotoEditor.useNeuralFill = true
     let mask = MaskPainter(size: analysis.size).strokes([stroke])
     let shown = CIImage(color: CIColor(red: 0.72, green: 0.33, blue: 0.42, alpha: 0.55)).cropped(to: extent)
         .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: source, kCIInputMaskImageKey: mask])
-    write([shown, erased], to: "\(name)-brush.jpg")
+    write([shown, oldBrush, erased], to: "\(name)-brush.jpg")
 }

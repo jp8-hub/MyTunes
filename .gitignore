@@ -3,3 +3,6 @@ xcuserdata/
 DerivedData/
 *.xcuserstate
 build/
+
+# The AI removal model (210 MB) is too big for GitHub; get it with Tools/get-ai-model.sh
+PhotoAutoEdit/AI/LaMa.mlpackage/
