@@ -10,6 +10,8 @@ struct SetupView: View {
     @State private var finished: [EditRecipe] = []
     /// How each finished test photo looked, to learn the target look from.
     @State private var looks: [BackgroundAdvisor.Stats] = []
+    /// The finished test photos, so the user can go back to one.
+    @State private var finishedSessions: [EditSession] = []
     @State private var isLoading = false
 
     private let photoCount = 3
@@ -20,6 +22,25 @@ struct SetupView: View {
                 if let session {
                     EditorView(session: session)
                         .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Menu {
+                                    Button {
+                                        // Wrong photo: pick another one for this step.
+                                        self.session = nil
+                                    } label: {
+                                        Label("Choose a different photo", systemImage: "photo.on.rectangle")
+                                    }
+                                    if !finishedSessions.isEmpty {
+                                        Button {
+                                            goBack()
+                                        } label: {
+                                            Label("Back to test photo \(finishedSessions.count)", systemImage: "chevron.backward")
+                                        }
+                                    }
+                                } label: {
+                                    Label("Change photo", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                            }
                             ToolbarItem(placement: .confirmationAction) {
                                 Button(finished.count + 1 == photoCount ? "Finish" : "Next photo") {
                                     finishPhoto(session)
@@ -66,13 +87,30 @@ struct SetupView: View {
             .controlSize(.large)
             .padding(.horizontal)
             .disabled(isLoading)
+            if !finishedSessions.isEmpty {
+                Button {
+                    goBack()
+                } label: {
+                    Label("Back to test photo \(finishedSessions.count)", systemImage: "chevron.backward")
+                }
+                .padding(.top, 4)
+            }
             Spacer()
         }
+    }
+
+    /// Reopens the previous test photo with its edits, to change or replace it.
+    private func goBack() {
+        guard let previous = finishedSessions.popLast() else { return }
+        finished.removeLast()
+        looks.removeLast()
+        session = previous
     }
 
     private func finishPhoto(_ session: EditSession) {
         finished.append(session.recipe)
         looks.append(session.currentLook())
+        finishedSessions.append(session)
         self.session = nil
         if finished.count >= photoCount {
             var profile = EditRecipe.learned(from: finished)
