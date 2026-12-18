@@ -39,6 +39,8 @@ struct HomeView: View {
                     Text("See and change the exact values MyTune learned, or redo the 3-photo setup.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper)
             .navigationTitle("MyTune")
             .navigationDestination(item: $session) { session in
                 PhotoResultView(session: session)

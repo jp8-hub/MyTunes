@@ -28,6 +28,7 @@ struct SetupView: View {
                     intro
                 }
             }
+            .background(Theme.paper)
             .navigationTitle("Test photo \(min(finished.count + 1, photoCount)) of \(photoCount)")
             .navigationBarTitleDisplayMode(.inline)
         }

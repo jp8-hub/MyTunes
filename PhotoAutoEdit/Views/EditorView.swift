@@ -27,6 +27,7 @@ struct EditorView: View {
             }
             .frame(height: 300)
         }
+        .background(Theme.paper)
     }
 
     // MARK: Photo

@@ -33,6 +33,8 @@ struct StyleView: View {
                 Text("Edit 3 new test photos and MyTune learns your style again.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.paper)
         .navigationTitle("MyTune")
         .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
             Button("Redo setup", role: .destructive) { store.reset() }
