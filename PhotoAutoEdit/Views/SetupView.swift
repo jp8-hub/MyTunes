@@ -48,9 +48,9 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Spacer()
             Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(.tint)
-            Text(finished.isEmpty ? "Show me your style" : "Great, next one")
+            Text(finished.isEmpty ? "Create your MyTune" : "Great, next one")
                 .font(.title.bold())
-            Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your style automatically.")
+            Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your MyTune automatically.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal)

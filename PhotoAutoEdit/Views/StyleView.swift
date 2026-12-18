@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "My style": the learned preferences as exact numbers, which the user can
+/// "MyTune": the learned preferences as exact numbers, which the user can
 /// change at any time, or relearn from 3 new test photos.
 struct StyleView: View {
     @EnvironmentObject private var store: ProfileStore
@@ -9,14 +9,19 @@ struct StyleView: View {
     var body: some View {
         Form {
             Section {
-                Text("These are the values MyTune learned from your test photos. Every new photo starts with them. Change any value here and it applies to all your next photos.")
+                Text("These are the values MyTune learned from your test photos. Every new photo starts with them. Keep only the parts you want, and change any value by hand.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             ForEach(EditGroup.allCases) { group in
                 Section {
-                    ForEach(group.features) { feature in
-                        FeatureRow(feature: feature, setting: binding(for: feature))
+                    Toggle(isOn: store.binding(for: group)) {
+                        Text("Use \(group.title.lowercased()) edits").bold()
+                    }
+                    if store.isAutoApplied(group) {
+                        ForEach(group.features) { feature in
+                            FeatureRow(feature: feature, setting: binding(for: feature))
+                        }
                     }
                 } header: {
                     Label(group.title, systemImage: group.systemImage)
@@ -28,7 +33,7 @@ struct StyleView: View {
                 Text("Edit 3 new test photos and MyTune learns your style again.")
             }
         }
-        .navigationTitle("My style")
+        .navigationTitle("MyTune")
         .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
             Button("Redo setup", role: .destructive) { store.reset() }
         }

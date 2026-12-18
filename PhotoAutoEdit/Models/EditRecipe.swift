@@ -28,9 +28,9 @@ enum EditGroup: String, CaseIterable, Codable, Identifiable {
 /// Every single edit the app knows. Each one can be picked or skipped.
 enum EditFeature: String, CaseIterable, Codable, Identifiable {
     // Face
-    case smoothSkin, brightenEyes, enlargeEyes, whitenTeeth, slimFace, slimNose
+    case smoothSkin, brightenEyes, enlargeEyes, whitenTeeth, slimFace, slimNose, slimNeck, fullerLips, lipColour
     // Body
-    case slimWaist, lengthenLegs
+    case slimShoulders, slimArms, slimWaist, biggerButt, lengthenLegs
     // Background / whole picture
     case exposure, warmth, contrast, saturation, straighten, removePeople, blurBackground
 
@@ -38,8 +38,9 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
 
     var group: EditGroup {
         switch self {
-        case .smoothSkin, .brightenEyes, .enlargeEyes, .whitenTeeth, .slimFace, .slimNose: return .face
-        case .slimWaist, .lengthenLegs: return .body
+        case .smoothSkin, .brightenEyes, .enlargeEyes, .whitenTeeth, .slimFace, .slimNose,
+             .slimNeck, .fullerLips, .lipColour: return .face
+        case .slimShoulders, .slimArms, .slimWaist, .biggerButt, .lengthenLegs: return .body
         default: return .background
         }
     }
@@ -52,6 +53,12 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .whitenTeeth: return "Whiten teeth"
         case .slimFace: return "Slim face"
         case .slimNose: return "Slim nose"
+        case .slimNeck: return "Slim neck"
+        case .fullerLips: return "Fuller lips"
+        case .lipColour: return "Lip colour"
+        case .slimShoulders: return "Slim shoulders"
+        case .slimArms: return "Slim arms"
+        case .biggerButt: return "Bigger butt"
         case .slimWaist: return "Slim waist"
         case .lengthenLegs: return "Longer legs"
         case .exposure: return "Brightness"
@@ -75,7 +82,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     /// Edits that make something smaller are shown as negative numbers (for example "Slim nose -20").
     var displaySign: Double {
         switch self {
-        case .slimFace, .slimNose, .slimWaist: return -1
+        case .slimFace, .slimNose, .slimNeck, .slimShoulders, .slimArms, .slimWaist: return -1
         default: return 1
         }
     }
@@ -94,6 +101,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .exposure, .warmth, .contrast, .saturation: return .init(enabled: false, amount: 0)
         case .straighten: return .init(enabled: true, amount: 1)
         case .removePeople: return .init(enabled: false, amount: 1)
+        case .lipColour: return .init(enabled: false, amount: 0.4, option: LipShade.rose.rawValue)
         default: return .init(enabled: false, amount: 0.3)
         }
     }
@@ -102,6 +110,38 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
 struct FeatureSetting: Codable, Equatable {
     var enabled: Bool
     var amount: Double
+    /// Extra choice for some edits, such as which lip colour.
+    var option: Int? = nil
+}
+
+/// Lip colours to pick from.
+enum LipShade: Int, CaseIterable, Identifiable {
+    case nude, rose, pink, coral, red, berry
+
+    var id: Int { rawValue }
+
+    var name: String {
+        switch self {
+        case .nude: return "Nude"
+        case .rose: return "Rose"
+        case .pink: return "Pink"
+        case .coral: return "Coral"
+        case .red: return "Red"
+        case .berry: return "Berry"
+        }
+    }
+
+    /// Red, green, blue from 0 to 1.
+    var rgb: (red: Double, green: Double, blue: Double) {
+        switch self {
+        case .nude: return (0.80, 0.55, 0.48)
+        case .rose: return (0.82, 0.45, 0.50)
+        case .pink: return (0.93, 0.42, 0.62)
+        case .coral: return (0.95, 0.45, 0.38)
+        case .red: return (0.78, 0.10, 0.16)
+        case .berry: return (0.55, 0.12, 0.30)
+        }
+    }
 }
 
 /// A full set of edit choices. Used both as the learned preference profile
@@ -147,7 +187,12 @@ struct EditRecipe: Codable, Equatable {
             let amount = used.isEmpty
                 ? feature.defaultSetting.amount
                 : used.map { $0[feature].amount }.reduce(0, +) / Double(used.count)
-            result[feature] = FeatureSetting(enabled: enabled, amount: amount)
+            // For choices like lip colour, keep the one picked most often.
+            let options = used.compactMap { $0[feature].option }
+            let option = options.isEmpty
+                ? feature.defaultSetting.option
+                : Dictionary(grouping: options, by: { $0 }).max { $0.value.count < $1.value.count }?.key
+            result[feature] = FeatureSetting(enabled: enabled, amount: amount, option: option)
         }
         return result
     }

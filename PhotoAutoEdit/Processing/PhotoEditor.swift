@@ -1,6 +1,7 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import UIKit
+import Vision
 
 /// Applies an edit recipe to a photo. Everything runs on the phone with Core Image.
 enum PhotoEditor {
@@ -34,6 +35,9 @@ enum PhotoEditor {
         let mainBody = analysis.bodies.max { $0.joints.count < $1.joints.count }
         if let body = mainBody, recipe.isGroupEnabled(.body) {
             image = applyWaist(body, to: image, amount: recipe.amount(.slimWaist))
+            image = applyShoulders(body, to: image, amount: recipe.amount(.slimShoulders))
+            image = applyArms(body, to: image, amount: recipe.amount(.slimArms))
+            image = applyButt(body, to: image, amount: recipe.amount(.biggerButt))
         }
 
         // 4. Background blur, keeping people sharp.
@@ -105,6 +109,20 @@ enum PhotoEditor {
             image = blend(white, over: image, mask: mask, strength: 1)
         }
 
+        let lipColour = recipe.amount(.lipColour)
+        if lipColour > 0, face.outerLips.count > 2 {
+            let shade = LipShade(rawValue: recipe[.lipColour].option ?? 0) ?? .rose
+            let mask = painter.mask([.polygon(face.outerLips)], cutouts: [.polygon(face.innerLips)],
+                                    feather: faceWidth * 0.008)
+            let colour = CIColor(red: shade.rgb.red, green: shade.rgb.green, blue: shade.rgb.blue)
+            // Tints the lips while keeping their own light and shadow.
+            let tinted = image.applyingFilter("CIColorMonochrome", parameters: [
+                kCIInputColorKey: colour,
+                kCIInputIntensityKey: 1.0
+            ])
+            image = blend(tinted, over: image, mask: mask, strength: 0.75 * lipColour)
+        }
+
         let enlarge = recipe.amount(.enlargeEyes)
         if enlarge > 0 {
             for box in eyeBoxes {
@@ -123,6 +141,26 @@ enum PhotoEditor {
                 kCIInputCenterKey: CIVector(cgPoint: box.center),
                 kCIInputRadiusKey: box.width * 1.1,
                 kCIInputScaleKey: 0.5 * nose
+            ]).cropped(to: extent)
+        }
+
+        let lips = recipe.amount(.fullerLips)
+        if lips > 0, face.outerLips.count > 2 {
+            let box = face.outerLips.boundingBox
+            image = image.applyingFilter("CIBumpDistortion", parameters: [
+                kCIInputCenterKey: CIVector(cgPoint: box.center),
+                kCIInputRadiusKey: max(box.width, box.height) * 0.75,
+                kCIInputScaleKey: 0.3 * lips
+            ]).cropped(to: extent)
+        }
+
+        let neck = recipe.amount(.slimNeck)
+        if neck > 0, let chin = face.contour.min(by: { $0.y < $1.y }) {
+            let center = CGPoint(x: chin.x, y: chin.y - face.bounds.height * 0.3)
+            image = image.applyingFilter("CIPinchDistortion", parameters: [
+                kCIInputCenterKey: CIVector(cgPoint: center),
+                kCIInputRadiusKey: faceWidth * 0.45,
+                kCIInputScaleKey: 0.4 * neck
             ]).cropped(to: extent)
         }
 
@@ -155,6 +193,68 @@ enum PhotoEditor {
             kCIInputCenterKey: CIVector(cgPoint: center),
             kCIInputRadiusKey: hipWidth * 1.6,
             kCIInputScaleKey: 0.35 * amount
+        ]).cropped(to: image.extent)
+    }
+
+    /// Pulls each shoulder's outer edge in a little.
+    private static func applyShoulders(_ body: BodyInfo, to input: CIImage, amount: Double) -> CIImage {
+        guard amount > 0, let left = body.joints[.leftShoulder], let right = body.joints[.rightShoulder] else { return input }
+        let width = hypot(left.x - right.x, left.y - right.y)
+        guard width > 0 else { return input }
+        let mid = CGPoint(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
+        var image = input
+        for shoulder in [left, right] {
+            // Slightly inside the shoulder joint, so the outline moves inward.
+            let center = CGPoint(x: shoulder.x + (mid.x - shoulder.x) * 0.2, y: shoulder.y + (mid.y - shoulder.y) * 0.2)
+            image = image.applyingFilter("CIPinchDistortion", parameters: [
+                kCIInputCenterKey: CIVector(cgPoint: center),
+                kCIInputRadiusKey: width * 0.35,
+                kCIInputScaleKey: 0.4 * amount
+            ]).cropped(to: input.extent)
+        }
+        return image
+    }
+
+    /// Slims upper and lower arms. Works from the front and from the side.
+    private static func applyArms(_ body: BodyInfo, to input: CIImage, amount: Double) -> CIImage {
+        guard amount > 0 else { return input }
+        let chains: [[VNHumanBodyPoseObservation.JointName]] = [
+            [.leftShoulder, .leftElbow, .leftWrist],
+            [.rightShoulder, .rightElbow, .rightWrist]
+        ]
+        var image = input
+        for chain in chains {
+            for (from, to) in zip(chain, chain.dropFirst()) {
+                guard let a = body.joints[from], let b = body.joints[to] else { continue }
+                let length = hypot(a.x - b.x, a.y - b.y)
+                guard length > 0 else { continue }
+                // Two pinches along each arm section so the whole length gets slimmer.
+                for t in [0.33, 0.67] {
+                    let center = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                    image = image.applyingFilter("CIPinchDistortion", parameters: [
+                        kCIInputCenterKey: CIVector(cgPoint: center),
+                        kCIInputRadiusKey: length * 0.35,
+                        kCIInputScaleKey: 0.3 * amount
+                    ]).cropped(to: input.extent)
+                }
+            }
+        }
+        return image
+    }
+
+    /// Gently enlarges the area around the hips and bottom.
+    private static func applyButt(_ body: BodyInfo, to image: CIImage, amount: Double) -> CIImage {
+        guard amount > 0 else { return image }
+        let hips = [body.joints[.leftHip], body.joints[.rightHip], body.joints[.root]].compactMap { $0 }
+        guard !hips.isEmpty else { return image }
+        let center = hips.center
+        // Size it from the torso so it also works from the side, where the hips overlap.
+        let torso = body.joints[.neck].map { hypot($0.x - center.x, $0.y - center.y) } ?? image.extent.height * 0.2
+        let target = CGPoint(x: center.x, y: center.y - torso * 0.12)
+        return image.applyingFilter("CIBumpDistortion", parameters: [
+            kCIInputCenterKey: CIVector(cgPoint: target),
+            kCIInputRadiusKey: torso * 0.45,
+            kCIInputScaleKey: 0.3 * amount
         ]).cropped(to: image.extent)
     }
 

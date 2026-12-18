@@ -18,7 +18,7 @@ struct HomeView: View {
                     }
                     .disabled(isLoading)
                 } footer: {
-                    Text("Your saved style is applied automatically. You can still change anything afterwards.")
+                    Text("Your MyTune is applied automatically. You can still change anything afterwards.")
                 }
 
                 Section("Apply automatically") {
@@ -33,7 +33,7 @@ struct HomeView: View {
                     NavigationLink {
                         StyleView()
                     } label: {
-                        Label("My style", systemImage: "slider.horizontal.3")
+                        Label("MyTune", systemImage: "slider.horizontal.3")
                     }
                 } footer: {
                     Text("See and change the exact values MyTune learned, or redo the 3-photo setup.")
