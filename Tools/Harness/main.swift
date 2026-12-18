@@ -59,6 +59,7 @@ func write(_ images: [CIImage], to file: String) {
 func recipe(_ feature: EditFeature, _ amount: Double) -> EditRecipe {
     var r = EditRecipe.starter
     for f in EditFeature.allCases { r[f] = FeatureSetting(enabled: false, amount: 0, option: f.defaultSetting.option) }
+    if feature.isSwitchOnly { r[feature] = FeatureSetting(enabled: true, amount: 1); return r }
     r[feature] = FeatureSetting(enabled: true, amount: amount, option: feature.defaultSetting.option)
     return r
 }
@@ -75,30 +76,34 @@ func difference(_ a: CIImage, _ b: CIImage) -> Double {
 
 let requested: [EditFeature] = args.count > 3 && args[3] != "all"
     ? args[3].split(separator: ",").compactMap { EditFeature(rawValue: String($0)) }
-    : EditFeature.allCases.filter { $0 != .removePeople }
+    : EditFeature.allCases.filter { !$0.isSwitchOnly }
 
 for feature in requested {
     clock = Date()
-    let half = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, feature.range.lowerBound < 0 ? -0.6 : 0.5))
+    let twoWay = feature.range.lowerBound < 0
+    let half = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, 0.5))
     let full = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, 1))
+    let minusHalf = twoWay ? PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, -0.5)) : nil
+    let minusFull = twoWay ? PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, -1)) : nil
     let ms = Int(-clock.timeIntervalSinceNow * 500)
     let d = difference(source, full)
     print(String(format: "  %-15@ change %.2f, extent same: %@, %d ms/render", feature.rawValue, d,
                  full.extent == source.extent ? "yes" : "NO", ms))
-    write([source, half, full], to: "\(name)-\(feature.rawValue).jpg")
+    write([minusFull, minusHalf, source, half, full].compactMap { $0 }, to: "\(name)-\(feature.rawValue).jpg")
     // Close-up of the reshaped area, with the grabbed outline points marked.
     let plan = Reshaper.plan(for: analysis, recipe: recipe(feature, 1))
     if !plan.ops.isEmpty {
         var box = CGRect.null
         for op in plan.ops { box = box.union(CGRect(origin: op.center, size: .zero)) }
-        let pad = max(box.width, box.height) * 0.35 + 40
+        let pad = max(box.width, box.height) * 0.35 + max(extent.width, extent.height) * 0.1
         box = box.insetBy(dx: -pad, dy: -pad).intersection(extent)
         var marked = source
         for op in plan.ops {
             let dot = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: op.center.x - 3, y: op.center.y - 3, width: 6, height: 6))
             marked = dot.composited(over: marked)
         }
-        write([marked.cropped(to: box), full.cropped(to: box)], to: "\(name)-\(feature.rawValue)-zoom.jpg")
+        write(([minusFull?.cropped(to: box), marked.cropped(to: box), full.cropped(to: box)] as [CIImage?]).compactMap { $0 },
+              to: "\(name)-\(feature.rawValue)-zoom.jpg")
     }
 }
 

@@ -26,21 +26,26 @@ enum EditGroup: String, CaseIterable, Codable, Identifiable {
 }
 
 /// Every single edit the app knows. Each one can be picked or skipped.
+/// Amounts are stored the way they are shown, divided by 100: +0.2 is shown as "+20".
+/// For shape edits, plus means bigger, wider or longer and minus means smaller,
+/// thinner or shorter.
 enum EditFeature: String, CaseIterable, Codable, Identifiable {
-    // Face
-    case smoothSkin, brightenEyes, enlargeEyes, whitenTeeth, slimFace, slimNose, slimNeck, fullerLips, lipColour
+    // Face: retouch
+    case smoothSkin, brightenEyes, whitenTeeth, lipColour
+    // Face: shape
+    case faceSize, faceWidth, jawline, chin, forehead, eyeSize, noseWidth, noseLength, lips, neckWidth
     // Body
-    case slimShoulders, slimArms, slimWaist, biggerButt, lengthenLegs
+    case shoulders, arms, waist, hips, lengthenLegs
     // Background / whole picture
-    case exposure, warmth, contrast, saturation, straighten, removePeople, blurBackground
+    case exposure, warmth, contrast, saturation, blurBackground, straighten, removePeople
 
     var id: String { rawValue }
 
     var group: EditGroup {
         switch self {
-        case .smoothSkin, .brightenEyes, .enlargeEyes, .whitenTeeth, .slimFace, .slimNose,
-             .slimNeck, .fullerLips, .lipColour: return .face
-        case .slimShoulders, .slimArms, .slimWaist, .biggerButt, .lengthenLegs: return .body
+        case .smoothSkin, .brightenEyes, .whitenTeeth, .lipColour, .faceSize, .faceWidth, .jawline, .chin,
+             .forehead, .eyeSize, .noseWidth, .noseLength, .lips, .neckWidth: return .face
+        case .shoulders, .arms, .waist, .hips, .lengthenLegs: return .body
         default: return .background
         }
     }
@@ -49,68 +54,81 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .smoothSkin: return "Smooth skin"
         case .brightenEyes: return "Brighten eyes"
-        case .enlargeEyes: return "Bigger eyes"
         case .whitenTeeth: return "Whiten teeth"
-        case .slimFace: return "Slim face"
-        case .slimNose: return "Slim nose"
-        case .slimNeck: return "Slim neck"
-        case .fullerLips: return "Fuller lips"
         case .lipColour: return "Lip colour"
-        case .slimShoulders: return "Slim shoulders"
-        case .slimArms: return "Slim arms"
-        case .biggerButt: return "Bigger butt"
-        case .slimWaist: return "Slim waist"
+        case .faceSize: return "Face size"
+        case .faceWidth: return "Face width"
+        case .jawline: return "Jawline"
+        case .chin: return "Chin"
+        case .forehead: return "Forehead"
+        case .eyeSize: return "Eye size"
+        case .noseWidth: return "Nose width"
+        case .noseLength: return "Nose length"
+        case .lips: return "Lips"
+        case .neckWidth: return "Neck"
+        case .shoulders: return "Shoulders"
+        case .arms: return "Arms"
+        case .waist: return "Waist"
+        case .hips: return "Hips & butt"
         case .lengthenLegs: return "Longer legs"
         case .exposure: return "Brightness"
         case .warmth: return "Warmth"
         case .contrast: return "Contrast"
         case .saturation: return "Colour"
-        case .straighten: return "Straighten angle"
-        case .removePeople: return "Erase other people"
         case .blurBackground: return "Blur background"
+        case .straighten: return "Straighten horizon"
+        case .removePeople: return "Erase other people"
         }
     }
 
-    /// Slider range. Lighting values can go both ways, shape edits only go up.
-    var range: ClosedRange<Double> {
+    /// What the two ends of a two-way slider do, shown under it.
+    var endLabels: (minus: String, plus: String)? {
         switch self {
-        case .exposure, .warmth, .contrast, .saturation: return -1...1
-        default: return 0...1
+        case .faceSize: return ("smaller", "bigger")
+        case .faceWidth, .noseWidth, .neckWidth, .shoulders, .waist: return ("thinner", "wider")
+        case .jawline: return ("softer", "sharper")
+        case .chin, .forehead, .noseLength: return ("shorter", "longer")
+        case .eyeSize: return ("smaller", "bigger")
+        case .lips: return ("thinner", "fuller")
+        case .arms: return ("slimmer", "fuller")
+        case .hips: return ("smaller", "bigger")
+        case .exposure: return ("darker", "brighter")
+        case .warmth: return ("cooler", "warmer")
+        case .contrast: return ("softer", "punchier")
+        case .saturation: return ("muted", "vivid")
+        default: return nil
         }
     }
 
-    /// Edits that make something smaller are shown as negative numbers (for example "Slim nose -20").
-    var displaySign: Double {
-        switch self {
-        case .slimFace, .slimNose, .slimNeck, .slimShoulders, .slimArms, .slimWaist: return -1
-        default: return 1
-        }
-    }
+    /// Slider range: two-way edits go from -100 to +100, the rest from 0 to 100.
+    var range: ClosedRange<Double> { endLabels == nil ? 0...1 : -1...1 }
 
     /// The strength as a whole number from -100 to 100, the way it is shown to the user.
-    func displayValue(_ amount: Double) -> Int { Int((amount * 100 * displaySign).rounded()) }
-
-    /// Features that are only a slider (no switch): 0 means unchanged.
-    var isSliderOnly: Bool {
-        switch self {
-        case .exposure, .warmth, .contrast, .saturation, .blurBackground: return true
-        default: return false
-        }
-    }
+    func displayValue(_ amount: Double) -> Int { Int((amount * 100).rounded()) }
 
     /// Features that are just on/off, with no strength slider.
     var isSwitchOnly: Bool { self == .straighten || self == .removePeople }
+
+    /// Everything else is just a slider: 0 means unchanged.
+    var isSliderOnly: Bool { !isSwitchOnly }
+
+    /// Edits that move pixels (liquify) rather than change colours.
+    var isShape: Bool {
+        switch self {
+        case .faceSize, .faceWidth, .jawline, .chin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips,
+             .neckWidth, .shoulders, .arms, .waist, .hips, .lengthenLegs: return true
+        default: return false
+        }
+    }
 
     var defaultSetting: FeatureSetting {
         switch self {
         case .smoothSkin: return .init(enabled: true, amount: 0.4)
         case .brightenEyes: return .init(enabled: true, amount: 0.3)
         case .whitenTeeth: return .init(enabled: true, amount: 0.3)
-        case .exposure, .warmth, .contrast, .saturation, .blurBackground: return .init(enabled: true, amount: 0)
-        case .straighten: return .init(enabled: false, amount: 1)
-        case .removePeople: return .init(enabled: false, amount: 1)
-        case .lipColour: return .init(enabled: false, amount: 0.4, option: LipShade.rose.rawValue)
-        default: return .init(enabled: false, amount: 0.3)
+        case .lipColour: return .init(enabled: true, amount: 0, option: LipShade.rose.rawValue)
+        case .straighten, .removePeople: return .init(enabled: false, amount: 1)
+        default: return .init(enabled: true, amount: 0)
         }
     }
 }
@@ -157,6 +175,9 @@ enum LipShade: Int, CaseIterable, Identifiable {
 struct EditRecipe: Codable, Equatable {
     var features: [String: FeatureSetting] = [:]
     var groupEnabled: [String: Bool] = [:]
+    /// The light-and-colour look learned from the test photos. New photos get the
+    /// slider values that reach this look, instead of the same numbers every time.
+    var lookTarget: LookTarget?
 
     static var starter: EditRecipe {
         var recipe = EditRecipe()
@@ -194,9 +215,15 @@ struct EditRecipe: Codable, Equatable {
             if feature.isSliderOnly {
                 // Sliders: 0 means "not used". Keep the average of the photos where it was used,
                 // when it was used on most of them.
-                let values = examples.map { $0[feature].amount }.filter { abs($0) >= 0.005 }
+                let used = examples.filter { abs($0[feature].amount) >= 0.005 }
+                let values = used.map { $0[feature].amount }
                 let amount = values.count * 2 > examples.count ? values.reduce(0, +) / Double(values.count) : 0
-                result[feature] = FeatureSetting(enabled: true, amount: amount)
+                // For choices like lip colour, keep the one picked most often.
+                let options = used.compactMap { $0[feature].option }
+                let option = options.isEmpty
+                    ? feature.defaultSetting.option
+                    : Dictionary(grouping: options, by: { $0 }).max { $0.value.count < $1.value.count }?.key
+                result[feature] = FeatureSetting(enabled: true, amount: amount, option: option)
                 continue
             }
             let used = examples.filter { $0[feature].enabled }

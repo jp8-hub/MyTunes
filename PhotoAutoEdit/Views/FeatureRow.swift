@@ -6,44 +6,44 @@ struct FeatureRow: View {
     @Binding var setting: FeatureSetting
 
     var body: some View {
-        if feature.isSliderOnly { sliderOnly } else { switchAndSlider }
+        if feature.isSwitchOnly {
+            Toggle(feature.title, isOn: $setting.enabled)
+        } else {
+            slider
+        }
     }
 
-    /// Lighting and blur: just the slider and its number. 0 = unchanged.
-    private var sliderOnly: some View {
+    /// A slider with its exact number. 0 = unchanged.
+    private var slider: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(feature.title)
                 Spacer()
+                if setting.amount != 0 {
+                    Button("Reset") { setting.amount = 0 }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                }
                 Text(formatted)
                     .monospacedDigit()
                     .foregroundStyle(setting.amount == 0 ? .tertiary : .secondary)
+                    .frame(minWidth: 40, alignment: .trailing)
             }
             Slider(value: Binding(get: { setting.amount },
-                                  set: { setting = FeatureSetting(enabled: true, amount: abs($0) < 0.02 ? 0 : $0, option: setting.option) }),
+                                  set: { setting = FeatureSetting(enabled: true, amount: abs($0) < 0.02 ? 0 : $0,
+                                                                  option: setting.option) }),
                    in: feature.range, step: 0.01)
                 .tint(Theme.blush)
-        }
-    }
-
-    private var switchAndSlider: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: $setting.enabled) {
+            if let ends = feature.endLabels {
                 HStack {
-                    Text(feature.title)
+                    Text(ends.minus)
                     Spacer()
-                    if setting.enabled && !feature.isSwitchOnly {
-                        Text(formatted)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(ends.plus)
                 }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             }
-            if setting.enabled && !feature.isSwitchOnly {
-                Slider(value: $setting.amount, in: feature.range, step: 0.01)
-                    .tint(Theme.blush)
-            }
-            if setting.enabled && feature == .lipColour {
+            if feature == .lipColour && setting.amount > 0 {
                 shadePicker
             }
         }

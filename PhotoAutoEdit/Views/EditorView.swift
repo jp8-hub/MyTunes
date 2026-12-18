@@ -157,8 +157,11 @@ struct EditorView: View {
     }
 
     private func unavailableNote(for group: EditGroup) -> String {
-        let missing = group.features.filter { !session.available.contains($0) }.map(\.title)
-        return "Not available for this photo: " + missing.joined(separator: ", ") + "."
+        let missing = group.features.filter { !session.available.contains($0) }
+        let reasons = Dictionary(grouping: missing, by: { PhotoAnalysis.missingReason(for: $0) })
+        return reasons.sorted { $0.key < $1.key }.map { reason, features in
+            features.map(\.title).joined(separator: ", ") + " (" + reason + ")"
+        }.joined(separator: "; ") + "."
     }
 
     private var eraseControls: some View {

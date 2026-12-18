@@ -1,9 +1,10 @@
 import CoreGraphics
 import Vision
 
-/// Turns the reshaping sliders (slim waist, slim face, …) into liquify moves.
-/// Each move grabs the real outline of the body or face (found by the on-device AI)
-/// and pulls it in or pushes it out. Nothing is zoomed. Bottom-left image pixels.
+/// Turns the shape sliders (face width, waist, …) into liquify moves. Each move grabs
+/// the real outline of the body or face (found by the on-device AI) and pulls it in
+/// or pushes it out. Nothing is zoomed. Bottom-left image pixels.
+/// Slider values are -1...1: plus means bigger, wider or longer.
 enum Reshaper {
     static func plan(for analysis: PhotoAnalysis, recipe: EditRecipe) -> WarpPlan {
         var plan = WarpPlan()
@@ -12,11 +13,12 @@ enum Reshaper {
                 plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap)
             }
         }
-        if recipe.isGroupEnabled(.body), let body = analysis.mainBody, let mask = analysis.personBitmap {
-            plan.ops += waist(body, mask: mask, amount: recipe.amount(.slimWaist))
-            plan.ops += shoulders(body, mask: mask, amount: recipe.amount(.slimShoulders))
-            plan.ops += arms(body, mask: mask, amount: recipe.amount(.slimArms))
-            plan.ops += butt(body, mask: mask, amount: recipe.amount(.biggerButt))
+        if recipe.isGroupEnabled(.body), let body = analysis.mainBody {
+            let mask = analysis.personBitmap
+            plan.ops += waist(body, mask: mask, value: recipe.amount(.waist))
+            plan.ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
+            plan.ops += arms(body, mask: mask, value: recipe.amount(.arms))
+            plan.ops += hips(body, mask: mask, value: recipe.amount(.hips))
             plan.legs = legs(body, analysis: analysis, amount: recipe.amount(.lengthenLegs))
         }
         return plan
@@ -28,52 +30,67 @@ enum Reshaper {
         var ops: [WarpOp] = []
         let fw = face.bounds.width, fh = face.bounds.height
         let centreX = face.contour.isEmpty ? face.bounds.midX : face.contour.center.x
+        let chin = face.contour.min(by: { $0.y < $1.y }) ?? CGPoint(x: face.bounds.midX, y: face.bounds.minY)
+        func value(_ feature: EditFeature) -> CGFloat { CGFloat(recipe.amount(feature)) }
 
-        // Slim face: pull the cheeks and jaw towards the middle of the face.
-        let slim = CGFloat(recipe.amount(.slimFace))
-        if slim > 0, face.contour.count > 4, let chin = face.contour.min(by: { $0.y < $1.y }) {
-            for (level, share) in [(0.2, 1.0), (0.45, 0.8)] as [(CGFloat, CGFloat)] {
+        /// The face outline's x position at a height, on one side (-1 left, +1 right).
+        func sideX(atY y: CGFloat, side: CGFloat) -> CGFloat {
+            let points = face.contour.filter { ($0.x - centreX) * side > 0 }
+            if let x = outlineX(points, atY: y) { return x }
+            return side < 0 ? face.bounds.minX + fw * 0.06 : face.bounds.maxX - fw * 0.06
+        }
+
+        // Face size: scale the whole face around its centre, fading out into hair and neck.
+        let size = value(.faceSize)
+        if size != 0 {
+            let centre = CGPoint(x: centreX, y: face.bounds.midY - fh * 0.05)
+            ops.append(WarpOp(kind: .magnify(strength: 0.2 * size), center: centre,
+                              reachInside: max(fw, fh) * 0.5, reachOutside: 0, reachAlong: 0))
+        }
+
+        // Face width: move cheeks and jaw sideways.
+        let width = value(.faceWidth)
+        if width != 0 {
+            for (level, share) in [(0.2, 1.0), (0.45, 0.85), (0.68, 0.5)] as [(CGFloat, CGFloat)] {
                 let y = chin.y + fh * level
                 for side in [-1, 1] as [CGFloat] {
-                    let points = face.contour.filter { ($0.x - centreX) * side > 0 }
-                    guard let x = outlineX(points, atY: y) else { continue }
-                    ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0),
-                                     by: fw * 0.06 * slim * share,
-                                     inside: fw * 0.12, outside: fw * 0.16, along: fh * 0.13))
+                    ops.append(.pull(CGPoint(x: sideX(atY: y, side: side), y: y), toward: CGVector(dx: -side, dy: 0),
+                                     by: -width * fw * 0.06 * share,
+                                     inside: fw * 0.12, outside: fw * 0.16, along: fh * 0.12))
                 }
             }
         }
 
-        // Slim nose: pull both nostril wings inwards.
-        let nose = CGFloat(recipe.amount(.slimNose))
-        if nose > 0, face.nose.count > 2 {
-            let box = face.nose.boundingBox
-            let y = box.minY + box.height * 0.3
+        // Jawline: pull the jaw corners in and up for a sharper line (or out for softer).
+        let jaw = value(.jawline)
+        if jaw != 0 {
+            let y = chin.y + fh * 0.22
             for side in [-1, 1] as [CGFloat] {
-                let x = side < 0 ? box.minX : box.maxX
-                ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0),
-                                 by: box.width * 0.14 * nose,
-                                 inside: box.width * 0.22, outside: box.width * 0.3, along: box.height * 0.35))
+                ops.append(.pull(CGPoint(x: sideX(atY: y, side: side), y: y), toward: CGVector(dx: -side, dy: 0.45),
+                                 by: jaw * fw * 0.08,
+                                 inside: fw * 0.08, outside: fw * 0.1, along: fh * 0.09))
             }
         }
 
-        // Fuller lips: push the top of the upper lip up and the bottom of the lower lip down.
-        let lips = CGFloat(recipe.amount(.fullerLips))
-        if lips > 0, face.outerLips.count > 4 {
-            let box = face.outerLips.boundingBox
-            let h = max(box.height, fw * 0.08)
-            for side in [-1, 1] as [CGFloat] {
-                let edge = CGPoint(x: box.midX, y: side > 0 ? box.maxY : box.minY)
-                // Pushing outwards = pulling towards the outside.
-                ops.append(.pull(edge, toward: CGVector(dx: 0, dy: side),
-                                 by: h * 0.16 * lips,
-                                 inside: h * 0.3, outside: h * 0.45, along: box.width * 0.32))
-            }
+        // Chin: move the chin tip down (longer) or up (shorter).
+        let chinValue = value(.chin)
+        if chinValue != 0 {
+            ops.append(.pull(chin, toward: CGVector(dx: 0, dy: -1), by: chinValue * fh * 0.07,
+                             inside: fh * 0.15, outside: fh * 0.18, along: fw * 0.22))
         }
 
-        // Bigger eyes: magnify just the eye.
-        let eyes = CGFloat(recipe.amount(.enlargeEyes))
-        if eyes > 0 {
+        // Forehead: move the hairline up (longer) or down (shorter).
+        let forehead = value(.forehead)
+        if forehead != 0 {
+            let browY = ([face.leftEye, face.rightEye].flatMap { $0 }.map(\.y).max() ?? face.bounds.midY) + fh * 0.08
+            let hairline = CGPoint(x: centreX, y: max(browY + fh * 0.15, face.bounds.maxY))
+            ops.append(.pull(hairline, toward: CGVector(dx: 0, dy: 1), by: forehead * fh * 0.08,
+                             inside: (hairline.y - browY) * 0.7, outside: fh * 0.25, along: fw * 0.45))
+        }
+
+        // Eye size: magnify or shrink just the eyes.
+        let eyes = value(.eyeSize)
+        if eyes != 0 {
             for eye in [face.leftEye, face.rightEye] where eye.count > 2 {
                 let box = eye.boundingBox
                 ops.append(WarpOp(kind: .magnify(strength: 0.3 * eyes), center: box.center,
@@ -81,16 +98,52 @@ enum Reshaper {
             }
         }
 
-        // Slim neck: find the neck's outline below the chin and pull it in.
-        let neck = CGFloat(recipe.amount(.slimNeck))
-        if neck > 0, let mask, let chin = face.contour.min(by: { $0.y < $1.y }) {
+        // Nose width and length.
+        if face.nose.count > 2 {
+            let box = face.nose.boundingBox
+            let noseWidth = value(.noseWidth)
+            if noseWidth != 0 {
+                let y = box.minY + box.height * 0.3
+                for side in [-1, 1] as [CGFloat] {
+                    let x = side < 0 ? box.minX : box.maxX
+                    ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0),
+                                     by: -noseWidth * box.width * 0.14,
+                                     inside: box.width * 0.22, outside: box.width * 0.3, along: box.height * 0.35))
+                }
+            }
+            let noseLength = value(.noseLength)
+            if noseLength != 0, let tip = face.nose.min(by: { $0.y < $1.y }) {
+                let height = max(box.height, fh * 0.2)
+                ops.append(.pull(CGPoint(x: box.midX, y: tip.y), toward: CGVector(dx: 0, dy: -1),
+                                 by: noseLength * height * 0.1,
+                                 inside: height * 0.35, outside: height * 0.25, along: box.width * 0.45))
+            }
+        }
+
+        // Lips: push the top of the upper lip up and the bottom of the lower lip down (or back in).
+        let lips = value(.lips)
+        if lips != 0, face.outerLips.count > 4 {
+            let box = face.outerLips.boundingBox
+            let h = max(box.height, fw * 0.08)
+            for side in [-1, 1] as [CGFloat] {
+                let edge = CGPoint(x: box.midX, y: side > 0 ? box.maxY : box.minY)
+                ops.append(.pull(edge, toward: CGVector(dx: 0, dy: side), by: lips * h * 0.16,
+                                 inside: h * 0.3, outside: h * 0.45, along: box.width * 0.32))
+            }
+        }
+
+        // Neck: find the neck's outline below the chin and move it in or out.
+        let neck = value(.neckWidth)
+        if neck != 0 {
             let y = chin.y - fh * 0.22
             let start = CGPoint(x: chin.x, y: y)
             for side in [-1, 1] as [CGFloat] {
-                guard let edge = mask.edge(from: start, direction: CGVector(dx: side, dy: 0), maxDistance: fw * 0.5)
-                else { continue }
-                let half = abs(edge.x - start.x)
-                ops.append(.pull(edge, toward: CGVector(dx: -side, dy: 0), by: half * 0.18 * neck,
+                var edge = CGPoint(x: chin.x + side * fw * 0.26, y: y)
+                if let mask, let found = mask.edge(from: start, direction: CGVector(dx: side, dy: 0), maxDistance: fw * 0.5) {
+                    edge = found
+                }
+                let half = max(abs(edge.x - start.x), fw * 0.12)
+                ops.append(.pull(edge, toward: CGVector(dx: -side, dy: 0), by: -neck * half * 0.18,
                                  inside: half * 0.45, outside: half * 0.7, along: fh * 0.18))
             }
         }
@@ -129,56 +182,65 @@ enum Reshaper {
         return length > 4 ? (hip, shoulder, length) : nil
     }
 
-    /// Finds the two sides of the body at `point`, looking across the torso.
-    private static func sides(at point: CGPoint, across: CGVector, mask: MaskBitmap, maxDistance: CGFloat) -> [(edge: CGPoint, inward: CGVector, half: CGFloat)] {
-        var found: [(CGPoint, CGVector, CGFloat)] = []
-        for sign in [-1, 1] as [CGFloat] {
-            let dir = CGVector(dx: across.dx * sign, dy: across.dy * sign)
-            guard let edge = mask.edge(from: point, direction: dir, maxDistance: maxDistance) else { continue }
-            let half = hypot(edge.x - point.x, edge.y - point.y)
-            found.append((edge, CGVector(dx: -dir.dx, dy: -dir.dy), half))
-        }
-        return found
+    private static func shoulderWidth(_ body: BodyInfo) -> CGFloat? {
+        guard let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder] else { return nil }
+        let width = hypot(l.x - r.x, l.y - r.y)
+        return width > 4 ? width : nil
     }
 
-    private static func waist(_ body: BodyInfo, mask: MaskBitmap, amount: Double) -> [WarpOp] {
-        guard amount > 0, let t = torso(body) else { return [] }
-        let a = CGFloat(amount)
+    private typealias Side = (edge: CGPoint, inward: CGVector, half: CGFloat)
+
+    /// The two sides of the body at `point`, looking across. Uses the real outline when
+    /// it is found within `maxDistance`, otherwise a typical width (`typicalHalf`).
+    private static func sides(at point: CGPoint, across: CGVector, mask: MaskBitmap?, maxDistance: CGFloat,
+                              typicalHalf: CGFloat) -> [Side] {
+        let unit = across.normalized
+        return [-1, 1].map { (sign: CGFloat) -> Side in
+            let dir = CGVector(dx: unit.dx * sign, dy: unit.dy * sign)
+            var edge = CGPoint(x: point.x + dir.dx * typicalHalf, y: point.y + dir.dy * typicalHalf)
+            if let mask, let found = mask.edge(from: point, direction: dir, maxDistance: maxDistance) {
+                edge = found
+            }
+            let half = hypot(edge.x - point.x, edge.y - point.y)
+            return (edge, CGVector(dx: -dir.dx, dy: -dir.dy), half)
+        }
+    }
+
+    private static func waist(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+        guard value != 0, let t = torso(body) else { return [] }
+        let v = CGFloat(value)
         // The natural waist sits about a third of the way from the hips to the shoulders.
         let point = CGPoint(x: t.hip.x + (t.shoulder.x - t.hip.x) * 0.33, y: t.hip.y + (t.shoulder.y - t.hip.y) * 0.33)
         let up = CGVector(from: t.hip, to: t.shoulder).normalized
         let across = CGVector(dx: up.dy, dy: -up.dx)
-        return sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.6).map { side in
-            .pull(side.edge, toward: side.inward, by: side.half * 0.2 * a,
+        let typical = (shoulderWidth(body) ?? t.length * 0.7) * 0.4
+        return sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.6, typicalHalf: typical).map { side in
+            .pull(side.edge, toward: side.inward, by: -v * side.half * 0.2,
                   inside: side.half * 0.5, outside: side.half * 0.9, along: t.length * 0.3)
         }
     }
 
-    private static func shoulders(_ body: BodyInfo, mask: MaskBitmap, amount: Double) -> [WarpOp] {
-        guard amount > 0, let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder] else { return [] }
-        let a = CGFloat(amount)
-        let width = hypot(l.x - r.x, l.y - r.y)
-        guard width > 4 else { return [] }
+    private static func shoulders(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+        guard value != 0, let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder],
+              let width = shoulderWidth(body) else { return [] }
+        let v = CGFloat(value)
         let centre = mid(l, r)
         var ops: [WarpOp] = []
         for joint in [l, r] {
             let out = CGVector(from: centre, to: joint).normalized
-            // Look from the shoulder joint outwards to the edge of the shoulder.
-            let start = mask.contains(joint) ? joint : centre
-            guard let edge = mask.edge(from: start, direction: out, maxDistance: width * 0.8) else { continue }
-            ops.append(.pull(edge, toward: CGVector(dx: -out.dx, dy: -out.dy), by: width * 0.10 * a,
+            var edge = CGPoint(x: joint.x + out.dx * width * 0.12, y: joint.y + out.dy * width * 0.12)
+            let start = (mask?.contains(joint) ?? false) ? joint : centre
+            if let mask, let found = mask.edge(from: start, direction: out, maxDistance: width * 0.8) { edge = found }
+            ops.append(.pull(edge, toward: CGVector(dx: -out.dx, dy: -out.dy), by: -v * width * 0.1,
                              inside: width * 0.18, outside: width * 0.25, along: width * 0.18))
         }
         return ops
     }
 
-    private static func arms(_ body: BodyInfo, mask: MaskBitmap, amount: Double) -> [WarpOp] {
-        guard amount > 0 else { return [] }
-        let a = CGFloat(amount)
-        let shoulderWidth: CGFloat = {
-            if let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder] { return hypot(l.x - r.x, l.y - r.y) }
-            return torso(body)?.length ?? 100
-        }()
+    private static func arms(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+        guard value != 0 else { return [] }
+        let v = CGFloat(value)
+        let sw = shoulderWidth(body) ?? (torso(body)?.length ?? 100) * 0.7
         let chains: [[Joint]] = [[.leftShoulder, .leftElbow, .leftWrist], [.rightShoulder, .rightElbow, .rightWrist]]
         var ops: [WarpOp] = []
         for chain in chains {
@@ -188,42 +250,42 @@ enum Reshaper {
                 guard length > 4 else { continue }
                 let along = CGVector(from: p, to: q).normalized
                 let across = CGVector(dx: along.dy, dy: -along.dx)
-                // Upper arms are measured a bit below the shoulder, forearms in the middle.
-                let t: CGFloat = from == .leftShoulder || from == .rightShoulder ? 0.55 : 0.45
+                let upper = from == .leftShoulder || from == .rightShoulder
+                let t: CGFloat = upper ? 0.55 : 0.45
                 let point = CGPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t)
-                for side in sides(at: point, across: across, mask: mask, maxDistance: shoulderWidth * 0.3) {
-                    // Skip a "side" that is really the torso touching the arm.
-                    guard side.half < shoulderWidth * 0.25 else { continue }
-                    ops.append(.pull(side.edge, toward: side.inward, by: side.half * 0.32 * a,
-                                     inside: side.half * 0.6, outside: side.half * 1.0, along: length * 0.32))
+                let typical = sw * (upper ? 0.1 : 0.075)
+                for side in sides(at: point, across: across, mask: mask, maxDistance: typical * 2.2, typicalHalf: typical) {
+                    // An outline much farther than an arm is wide is the torso touching the arm:
+                    // use a typical arm width there instead.
+                    let half = min(side.half, typical * 1.6)
+                    let edge = CGPoint(x: point.x - side.inward.dx * half, y: point.y - side.inward.dy * half)
+                    ops.append(.pull(edge, toward: side.inward, by: -v * half * 0.32,
+                                     inside: half * 0.6, outside: half * 1.0, along: length * 0.32))
                 }
             }
         }
         return ops
     }
 
-    private static func butt(_ body: BodyInfo, mask: MaskBitmap, amount: Double) -> [WarpOp] {
-        guard amount > 0, let t = torso(body) else { return [] }
-        let a = CGFloat(amount)
-        let shoulderWidth: CGFloat = {
-            if let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder] { return hypot(l.x - r.x, l.y - r.y) }
-            return 0
-        }()
-        // Just below the hip joints is where the bottom is widest.
+    private static func hips(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+        guard value != 0, let t = torso(body) else { return [] }
+        let v = CGFloat(value)
+        let sw = shoulderWidth(body) ?? 0
+        // Just below the hip joints is where the hips and bottom are widest.
         let down = CGVector(from: t.shoulder, to: t.hip).normalized
         let point = CGPoint(x: t.hip.x + down.dx * t.length * 0.1, y: t.hip.y + down.dy * t.length * 0.1)
         let across = CGVector(dx: down.dy, dy: -down.dx)
-        let isSideView = shoulderWidth < t.length * 0.4
-        var found = sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.8)
+        let isSideView = sw < t.length * 0.4
+        var found = sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.8,
+                          typicalHalf: isSideView ? t.length * 0.3 : max(sw * 0.45, t.length * 0.3))
         if isSideView, let nose = body.joints[.nose] ?? body.joints[.leftEar] ?? body.joints[.rightEar] {
-            // Only the back: the side facing away from where the nose points.
+            // From the side, only the back: the side facing away from where the nose points.
             let facing = CGVector(dx: nose.x - t.shoulder.x, dy: 0)
             found = found.filter { ($0.inward.dx * facing.dx) > 0 }
         }
         return found.map { side in
-            let outward = CGVector(dx: -side.inward.dx, dy: -side.inward.dy)
             let reach = max(side.half, t.length * 0.15)
-            return .pull(side.edge, toward: outward, by: reach * (isSideView ? 0.22 : 0.12) * a,
+            return .pull(side.edge, toward: side.inward, by: -v * reach * (isSideView ? 0.22 : 0.12),
                          inside: reach * 0.5, outside: reach * 0.8, along: t.length * 0.25)
         }
     }
@@ -249,42 +311,51 @@ enum Reshaper {
 }
 
 extension PhotoAnalysis {
-    /// The edits that can actually change this photo. The editor only offers these,
-    /// so there is never a switch that does nothing.
+    /// The edits that can change this photo. Only edits whose subject is missing from the
+    /// photo (no face, no other people, no visible legs …) are left out.
     func availableFeatures() -> Set<EditFeature> {
         var result = Set<EditFeature>()
-        let hasFace = !faces.isEmpty
         for feature in EditFeature.allCases {
             switch feature {
             case .exposure, .warmth, .contrast, .saturation:
                 result.insert(feature)
-            case .smoothSkin:
-                if hasFace { result.insert(feature) }
-            case .brightenEyes:
-                if faces.contains(where: { $0.leftEye.count > 2 || $0.rightEye.count > 2 }) { result.insert(feature) }
+            case .smoothSkin, .brightenEyes, .lipColour:
+                if !faces.isEmpty { result.insert(feature) }
             case .whitenTeeth:
                 // Only when the mouth is open enough to show teeth.
                 if faces.contains(where: { face in
-                    let inner = face.innerLips.boundingBox
-                    return face.innerLips.count > 2 && inner.height > face.bounds.height * 0.03
+                    face.innerLips.count > 2 && face.innerLips.boundingBox.height > face.bounds.height * 0.03
                 }) { result.insert(feature) }
-            case .lipColour:
-                if faces.contains(where: { $0.outerLips.count > 2 }) { result.insert(feature) }
             case .straighten:
-                if let angle = horizonAngle, abs(angle) > 0.012, abs(angle) < 0.2 { result.insert(feature) }
+                if let angle = horizonAngle, abs(angle) > PhotoEditor.minimumTilt, abs(angle) < PhotoEditor.maximumTilt {
+                    result.insert(feature)
+                }
             case .removePeople:
                 if otherPeopleMask != nil { result.insert(feature) }
             case .blurBackground:
                 if personMask != nil { result.insert(feature) }
             default:
-                // Shape edits: available when the outline they need was found.
+                // Shape edits: available when the face or body parts they need were found.
                 var recipe = EditRecipe.starter
-                for other in EditFeature.allCases { recipe[other] = FeatureSetting(enabled: false, amount: 0) }
-                recipe[feature] = FeatureSetting(enabled: true, amount: 1)
-                let plan = Reshaper.plan(for: self, recipe: recipe)
-                if !plan.isEmpty { result.insert(feature) }
+                for other in EditFeature.allCases where other.isSliderOnly { recipe[other] = FeatureSetting(enabled: true, amount: 0) }
+                recipe[feature] = FeatureSetting(enabled: true, amount: feature.range.upperBound)
+                if !Reshaper.plan(for: self, recipe: recipe).isEmpty { result.insert(feature) }
             }
         }
         return result
+    }
+
+    /// Why an edit is missing for this photo, in a few words.
+    static func missingReason(for feature: EditFeature) -> String {
+        switch feature.group {
+        case .face: return feature == .whitenTeeth ? "no teeth showing" : "no face found"
+        case .body: return feature == .lengthenLegs ? "legs not visible" : "body not found"
+        case .background:
+            switch feature {
+            case .removePeople: return "no other people"
+            case .straighten: return "horizon already straight"
+            default: return "no person found"
+            }
+        }
     }
 }

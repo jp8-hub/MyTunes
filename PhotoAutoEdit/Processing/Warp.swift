@@ -9,7 +9,7 @@ struct WarpOp {
         /// Moves the picture around `center` by `shift` pixels along `direction`,
         /// fading out smoothly. Used to pull an outline in or push it out.
         case push(direction: CGVector, shift: CGFloat)
-        /// Magnifies the picture around `center` (for eyes). `strength` 0...0.5.
+        /// Magnifies (positive) or shrinks (negative) the picture around `center`. `strength` -0.35...0.5.
         case magnify(strength: CGFloat)
     }
 
@@ -114,7 +114,8 @@ enum Warper {
                 let inside = Float(max(op.reachInside, 1)), outside = Float(max(op.reachOutside, 1))
                 let along = Float(max(op.reachAlong, 1))
                 // Keep the move smaller than the reach so the picture never folds over.
-                let s = min(Float(shift), 0.75 * min(inside, outside))
+                let limit = 0.75 * min(inside, outside)
+                let s = max(-limit, min(Float(shift), limit))
                 for y in y0..<y1 {
                     let py = Float(y) + 0.5 - cy
                     var index = (y - ry) * rw + (x0 - rx)
@@ -133,7 +134,7 @@ enum Warper {
                     }
                 }
             case .magnify(let strength):
-                let k = Float(min(max(strength, 0), 0.5))
+                let k = Float(min(max(strength, -0.35), 0.5))
                 let sigma = Float(max(op.reachInside, 1))
                 for y in y0..<y1 {
                     let py = Float(y) + 0.5 - cy
@@ -158,7 +159,13 @@ enum Warper {
                 for y in 0..<rh {
                     for x in 0..<rw {
                         let i = y * rw + x
-                        let ox = dx[i], oy = dy[i]
+                        let gxf = Float(rx + x), gyf = Float(ry + y)
+                        let border = min(gxf, gyf, Float(w - 1) - gxf, Float(h - 1) - gyf)
+                        // Near the border, shrink the move to at most half the distance to it, so
+                        // nothing is read from outside the photo and nothing gets smeared.
+                        let length = (dx[i] * dx[i] + dy[i] * dy[i]).squareRoot()
+                        let k = length > 0 ? min(1, max(0, border) * 0.5 / length) : 0
+                        let ox = dx[i] * k, oy = dy[i] * k
                         if ox * ox + oy * oy < 0.0004 { continue }
                         let gx = rx + x, gy = ry + y
                         sampleBilinear(src, width: w, height: h,
