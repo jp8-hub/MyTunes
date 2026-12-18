@@ -19,6 +19,7 @@ struct EditorView: View {
                 ForEach(EditGroup.allCases) { Label($0.title, systemImage: $0.systemImage).tag($0) }
             }
             .pickerStyle(.segmented)
+            .tint(Theme.blush)
             .padding()
 
             ScrollView {
@@ -124,7 +125,7 @@ struct EditorView: View {
     private var suggestionArea: some View {
         if let suggestion {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Suggestion", systemImage: "sparkles").font(.subheadline.bold())
+                Label("Suggestion", systemImage: "sparkles").font(.subheadline.bold()).foregroundStyle(Theme.blush)
                 Text(suggestion.text)
                 HStack {
                     if !suggestion.changes.isEmpty {
@@ -133,12 +134,13 @@ struct EditorView: View {
                             self.suggestion = nil
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(Theme.blush)
                     }
                     Button("Dismiss") { self.suggestion = nil }
                 }
             }
             .padding()
-            .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            .background(Theme.soft.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
         } else {
             Button {
                 isSuggesting = true

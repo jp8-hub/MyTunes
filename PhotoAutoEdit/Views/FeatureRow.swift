@@ -20,6 +20,7 @@ struct FeatureRow: View {
             }
             if setting.enabled && !feature.isSwitchOnly {
                 Slider(value: $setting.amount, in: feature.range, step: 0.01)
+                    .tint(Theme.blush)
             }
             if setting.enabled && feature == .lipColour {
                 shadePicker

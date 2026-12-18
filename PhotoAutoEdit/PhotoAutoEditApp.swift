@@ -14,6 +14,8 @@ struct PhotoAutoEditApp: App {
                 }
             }
             .environmentObject(store)
+            // Switches and highlights use blush; everything else stays in clean system styling.
+            .tint(Theme.blush)
         }
     }
 }

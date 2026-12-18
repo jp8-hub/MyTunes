@@ -47,7 +47,7 @@ struct SetupView: View {
     private var intro: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(.tint)
+            Image(systemName: "wand.and.stars").font(.system(size: 56)).foregroundStyle(Theme.blush)
             Text(finished.isEmpty ? "Create your MyTune" : "Great, next one")
                 .font(.title.bold())
             Text("Pick a test photo and edit the face, body and background the way you like it. After \(photoCount) photos, every new photo gets your MyTune automatically.")
@@ -59,6 +59,7 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(Theme.blush)
             .controlSize(.large)
             .padding(.horizontal)
             .disabled(isLoading)
