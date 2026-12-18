@@ -13,7 +13,9 @@ enum AutoEditor {
 
     static func edit(_ cgImage: CGImage, recipe: EditRecipe) -> Result {
         let source = CIImage(cgImage: cgImage)
-        let analysis = PhotoAnalysis.analyze(cgImage)
+        var analysis = PhotoAnalysis.analyze(cgImage)
+        // Several people: the edits are for the main one (biggest, nearest the middle).
+        if analysis.people.count > 1, let main = analysis.mainIndex { analysis = analysis.focused(on: main) }
         var recipe = recipe
         if let target = recipe.lookTarget, recipe.isGroupEnabled(.background) {
             recipe = LookMatcher.match(source, recipe: recipe, target: target)

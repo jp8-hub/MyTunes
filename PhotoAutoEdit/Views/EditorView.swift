@@ -46,6 +46,9 @@ struct EditorView: View {
             if !toolsHidden {
                 VStack(spacing: 0) {
                     toolsHandle
+                    if session.peopleThumbnails.count > 1, tab == .face || tab == .body {
+                        personPicker
+                    }
                     Picker("Area", selection: $tab) {
                         ForEach(EditorTab.allCases) { Text($0.title).tag($0) }
                     }
@@ -72,6 +75,41 @@ struct EditorView: View {
             if newTab == .crop { eraseMode = false; resetZoom() }
         }
         .onChange(of: eraseMode) { _, erasing in if erasing { resetZoom() } }
+    }
+
+    // MARK: Choosing the person
+
+    /// Several people in the photo: tap a face to choose whose face and body get the edits.
+    private var personPicker: some View {
+        HStack(spacing: 10) {
+            Text("Editing")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Array(session.peopleThumbnails.enumerated()), id: \.offset) { index, face in
+                        let chosen = session.selectedPerson == index
+                        Button {
+                            withAnimation(.snappy) { session.selectPerson(index) }
+                        } label: {
+                            Image(uiImage: face)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 44, height: 44)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(chosen ? Theme.blush : Color.clear, lineWidth: 3))
+                                .padding(2)
+                                .opacity(chosen ? 1 : 0.55)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Person \(index + 1)")
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 10)
     }
 
     // MARK: Hiding the tools, zoom

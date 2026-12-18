@@ -30,7 +30,12 @@ guard let cg = PhotoEditor.context.createCGImage(source, from: extent, format: .
 source = CIImage(cgImage: cg)
 
 var clock = Date()
-let analysis = PhotoAnalysis.analyze(cg)
+var analysis = PhotoAnalysis.analyze(cg)
+print("  people found: \(analysis.people.count), main: \(analysis.mainIndex.map(String.init) ?? "-")")
+if let p = ProcessInfo.processInfo.environment["PERSON"], let i = Int(p) {
+    analysis = analysis.focused(on: i)
+    print("  editing person \(i): \(analysis.faces.count) face(s), body: \(analysis.mainBody != nil)")
+}
 print("\(name): \(Int(extent.width))x\(Int(extent.height)) analyzed in \(Int(-clock.timeIntervalSinceNow * 1000)) ms;",
       "faces \(analysis.faces.count), bodies \(analysis.bodies.count) (joints \(analysis.mainBody?.joints.count ?? 0)),",
       "mask \(analysis.personBitmap != nil), others \(analysis.otherPeopleMask != nil), horizon \(analysis.horizonAngle.map { String(format: "%.3f", $0) } ?? "-")")

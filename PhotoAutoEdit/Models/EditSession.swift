@@ -11,6 +11,35 @@ final class EditSession: ObservableObject, Identifiable {
     let original: UIImage
     private let previewSource: CIImage
     private var analysis: PhotoAnalysis?
+    /// The analysis with everyone in it; `analysis` is the same, focused on the chosen person.
+    private var fullAnalysis: PhotoAnalysis?
+
+    /// Faces of everyone in the photo, cut from the preview, for the person picker (left to right).
+    @Published private(set) var peopleThumbnails: [UIImage] = []
+    /// Which person the face and body edits are for (index into `peopleThumbnails`).
+    @Published private(set) var selectedPerson: Int?
+
+    func selectPerson(_ index: Int) {
+        guard let fullAnalysis, fullAnalysis.people.indices.contains(index), index != selectedPerson else { return }
+        selectedPerson = index
+        analysis = fullAnalysis.focused(on: index)
+        available = analysis?.availableFeatures() ?? []
+        draft = nil
+        scheduleErase()
+    }
+
+    private func makeThumbnails(_ analysis: PhotoAnalysis) -> [UIImage] {
+        guard analysis.people.count > 1 else { return [] }
+        return analysis.people.map { person in
+            // The upper part of the person (usually the face), as a square.
+            let box = person.box
+            let side = max(min(box.width, box.height * 0.45), 8)
+            let rect = CGRect(x: box.midX - side / 2, y: box.maxY - side, width: side, height: side)
+                .intersection(previewSource.extent)
+            guard let cg = PhotoEditor.context.createCGImage(previewSource, from: rect) else { return UIImage() }
+            return UIImage(cgImage: cg)
+        }
+    }
     /// The preview with people and brushed areas erased. Erasing is slow, so it is
     /// only redone when the erase choices change, not on every slider move.
     private var erasedSource: CIImage?
@@ -65,8 +94,16 @@ final class EditSession: ObservableObject, Identifiable {
                 let analysis = PhotoAnalysis.analyze(cg)
                 return (analysis, analysis.availableFeatures())
             }.value
-            self.analysis = result?.0
-            self.available = result?.1 ?? []
+            self.fullAnalysis = result?.0
+            if let full = result?.0, full.people.count > 1, let main = full.mainIndex {
+                self.selectedPerson = main
+                self.analysis = full.focused(on: main)
+                self.available = self.analysis?.availableFeatures() ?? []
+                self.peopleThumbnails = self.makeThumbnails(full)
+            } else {
+                self.analysis = result?.0
+                self.available = result?.1 ?? []
+            }
             // Bring this photo to the learned look: a dark photo gets more brightness than a bright one.
             if let target = self.recipe.lookTarget, self.recipe.isGroupEnabled(.background) {
                 let start = self.recipe
@@ -371,10 +408,13 @@ final class EditSession: ObservableObject, Identifiable {
     /// Renders the edits at full resolution.
     func renderFullSize() async -> UIImage? {
         let recipe = recipe, strokes = strokes, crop = crop
+        let chosen = selectedPerson.flatMap { fullAnalysis?.normalizedCentre(of: $0) }
         guard let source = CIImage(image: original) else { return nil }
         return await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
-            let analysis = PhotoAnalysis.analyze(cg)
+            var analysis = PhotoAnalysis.analyze(cg)
+            // The same person as in the preview: the one at the same place in the photo.
+            if let chosen, let index = analysis.personIndex(nearest: chosen) { analysis = analysis.focused(on: index) }
             let base = CIImage(cgImage: cg)
             let erased = PhotoEditor.erase(base, analysis: analysis, removePeople: recipe.isActive(.removePeople), strokes: strokes)
             let edited = PhotoEditor.render(erased, analysis: analysis, recipe: recipe)

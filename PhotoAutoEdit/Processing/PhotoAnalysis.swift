@@ -98,6 +98,9 @@ struct PhotoAnalysis {
     /// The main person (white) and everyone else (white), each at image size.
     var mainPersonMask: CIImage?
     var otherPeopleMask: CIImage?
+    /// Every person found, in a stable left-to-right order, and which one is being edited.
+    var people: [PersonInfo] = []
+    var mainIndex: Int?
 
     static func analyze(_ cgImage: CGImage) -> PhotoAnalysis {
         let size = CGSize(width: cgImage.width, height: cgImage.height)
@@ -179,6 +182,12 @@ struct PhotoAnalysis {
             if best == nil || score > best!.score { best = (label, score) }
         }
         guard let main = best?.label else { return }
+        // Everyone, left to right, so the person picker shows them in the order seen in the photo.
+        people = all.compactMap { label -> PersonInfo? in
+            guard let bitmap = bitmaps[label], let box = bitmap.box() else { return nil }
+            return PersonInfo(mask: bitmap, box: box)
+        }.sorted { $0.box.midX < $1.box.midX }
+        if let mainBox = bitmaps[main]?.box() { mainIndex = people.firstIndex { $0.box == mainBox } }
         mainPersonMask = bitmaps[main]?.ciImage
         let others = IndexSet(all.filter { $0 != main && bitmaps[$0] != nil })
         if !others.isEmpty, let buffer = try? observation.generateMask(forInstances: others) {
@@ -232,11 +241,94 @@ extension PhotoAnalysis {
         result.personMask = personMask?.scaled(to: result.size)
         result.mainPersonMask = mainPersonMask?.scaled(to: result.size)
         result.otherPeopleMask = otherPeopleMask?.scaled(to: result.size)
+        result.people = people.map { person in
+            var p = person
+            p.mask.imageSize = result.size
+            p.box = person.box.applying(t)
+            return p
+        }
         result.personBitmap = personBitmap.map { bitmap in
             var b = bitmap
             b.imageSize = result.size
             return b
         }
         return result
+    }
+}
+
+/// One person in the photo: their outline and where they are (bottom-left image pixels).
+struct PersonInfo {
+    var mask: MaskBitmap
+    var box: CGRect
+}
+
+extension MaskBitmap {
+    /// Box (bottom-left image pixels) around the mask, or nil when it is empty.
+    func box() -> CGRect? {
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        for y in stride(from: 0, to: height, by: 2) {
+            for x in stride(from: 0, to: width, by: 2) where pixels[y * width + x] > 127 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= 0 else { return nil }
+        let sx = imageSize.width / CGFloat(width), sy = imageSize.height / CGFloat(height)
+        // Rows are top-left; flip to bottom-left.
+        return CGRect(x: CGFloat(minX) * sx, y: imageSize.height - CGFloat(maxY + 2) * sy,
+                      width: CGFloat(maxX - minX + 2) * sx, height: CGFloat(maxY - minY + 2) * sy)
+    }
+}
+
+extension PhotoAnalysis {
+    /// The same analysis with only one person to edit: their face and body get the edits,
+    /// everyone else counts as "other people" (and stays as they are unless erased).
+    func focused(on index: Int) -> PhotoAnalysis {
+        guard people.indices.contains(index), people.count > 1 else { return self }
+        var result = self
+        let person = people[index]
+        func inside(_ point: CGPoint) -> Bool { person.mask.contains(point) }
+        result.faces = faces.filter { face in
+            inside(CGPoint(x: face.bounds.midX, y: face.bounds.midY))
+        }
+        result.bodies = bodies.filter { body in
+            let points = Array(body.joints.values)
+            return !points.isEmpty && points.filter(inside).count * 2 >= points.count
+        }
+        result.mainIndex = index
+        result.mainPersonMask = person.mask.ciImage
+        // Outlines and the "only people move" protection use the chosen person alone,
+        // so people standing next to them are not pulled along.
+        result.personBitmap = person.mask
+        // Everyone else: all people minus the chosen one.
+        let others = people.indices.filter { $0 != index }.map { people[$0].mask }
+        if var merged = others.first {
+            for other in others.dropFirst() {
+                for i in merged.pixels.indices where other.pixels.indices.contains(i) {
+                    merged.pixels[i] = max(merged.pixels[i], other.pixels[i])
+                }
+            }
+            result.otherPeopleMask = merged.ciImage
+        } else {
+            result.otherPeopleMask = nil
+        }
+        return result
+    }
+
+    /// The person whose middle is nearest to a point given as a fraction of the photo (0...1, bottom-left).
+    func personIndex(nearest point: CGPoint) -> Int? {
+        people.indices.min { a, b in
+            func d(_ i: Int) -> CGFloat {
+                let box = people[i].box
+                return hypot(box.midX / size.width - point.x, box.midY / size.height - point.y)
+            }
+            return d(a) < d(b)
+        }
+    }
+
+    /// Middle of a person as a fraction of the photo (0...1, bottom-left).
+    func normalizedCentre(of index: Int) -> CGPoint? {
+        guard people.indices.contains(index) else { return nil }
+        let box = people[index].box
+        return CGPoint(x: box.midX / size.width, y: box.midY / size.height)
     }
 }
