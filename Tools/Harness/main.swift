@@ -89,6 +89,25 @@ for feature in requested {
     let d = difference(source, full)
     print(String(format: "  %-15@ change %.2f, extent same: %@, %d ms/render", feature.rawValue, d,
                  full.extent == source.extent ? "yes" : "NO", ms))
+    if let people = analysis.personMask, ProcessInfo.processInfo.environment["BGCHECK"] != nil {
+        // How much the background (away from people) changed, with and without protection.
+        let away = people.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 3])
+            .applyingFilter("CIColorInvert").cropped(to: extent)
+        func bgChange(_ image: CIImage) -> Double {
+            let diff = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: source])
+                .applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: away])
+                .applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 20, y: 0, z: 0, w: 0),
+                                                              "inputGVector": CIVector(x: 0, y: 20, z: 0, w: 0),
+                                                              "inputBVector": CIVector(x: 0, y: 0, z: 20, w: 0)])
+            return difference(diff, CIImage(color: .black).cropped(to: extent)) / 20
+        }
+        let withProtection = bgChange(full)
+        Warper.keepsBackground = false
+        let old = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, 1))
+        Warper.keepsBackground = true
+        print(String(format: "  %-15@ background change: before %.3f, now %.3f", feature.rawValue, bgChange(old), withProtection))
+        write([old, full], to: "\(name)-\(feature.rawValue)-bg-before-now.jpg")
+    }
     write([minusFull, minusHalf, source, half, full].compactMap { $0 }, to: "\(name)-\(feature.rawValue).jpg")
     // Close-up of the reshaped area, with the grabbed outline points marked.
     let plan = Reshaper.plan(for: analysis, recipe: recipe(feature, 1))

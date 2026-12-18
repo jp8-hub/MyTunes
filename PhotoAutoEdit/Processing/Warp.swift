@@ -70,6 +70,9 @@ struct LegStretch {
 struct WarpPlan {
     var ops: [WarpOp] = []
     var legs: LegStretch?
+    /// Where the people are. With it, only people move: the background stays exactly
+    /// where it was, and a strip that a slimmer body uncovers is filled from the background next to it.
+    var mask: MaskBitmap?
 
     var isEmpty: Bool { ops.isEmpty && legs == nil }
 }
@@ -77,17 +80,22 @@ struct WarpPlan {
 /// Applies a `WarpPlan` on the CPU. Moves pixels without zooming or cropping
 /// the photo: everything outside the moved areas stays exactly where it was.
 enum Warper {
+    /// Only the Mac test harness turns this off, to compare with the old behaviour.
+    nonisolated(unsafe) static var keepsBackground = true
+
     static func apply(_ plan: WarpPlan, to image: CIImage) -> CIImage {
         guard !plan.isEmpty else { return image }
+        var plan = plan
+        if !keepsBackground { plan.mask = nil }
         let extent = image.extent.integral
         guard var bitmap = RGBABitmap(image: image, extent: extent) else { return image }
-        if !plan.ops.isEmpty { bitmap = warpLocal(bitmap, ops: plan.ops) }
+        if !plan.ops.isEmpty { bitmap = warpLocal(bitmap, ops: plan.ops, mask: plan.mask) }
         if let legs = plan.legs { bitmap = stretchRows(bitmap, legs: legs) }
         return bitmap.ciImage(at: extent.origin)
     }
 
     /// Backward mapping: every output pixel reads the source at `p + displacement(p)`.
-    private static func warpLocal(_ source: RGBABitmap, ops: [WarpOp]) -> RGBABitmap {
+    private static func warpLocal(_ source: RGBABitmap, ops: [WarpOp], mask: MaskBitmap?) -> RGBABitmap {
         let w = source.width, h = source.height
         let full = CGRect(x: 0, y: 0, width: w, height: h)
         var region = CGRect.null
@@ -168,9 +176,47 @@ enum Warper {
                         let ox = dx[i] * k, oy = dy[i] * k
                         if ox * ox + oy * oy < 0.0004 { continue }
                         let gx = rx + x, gy = ry + y
-                        sampleBilinear(src, width: w, height: h,
-                                       x: Float(gx) + ox, y: Float(gy) + oy,
-                                       into: dst, at: (gy * w + gx) * 4)
+                        let sx = Float(gx) + ox, sy = Float(gy) + oy
+                        let o = (gy * w + gx) * 4
+                        guard let mask else {
+                            sampleBilinear(src, width: w, height: h, x: sx, y: sy, into: dst, at: o)
+                            continue
+                        }
+                        // How much of a person lands here, and whether a person was here before.
+                        let landing = mask.sample(x: sx, y: sy, imageWidth: w, imageHeight: h)
+                        let before = mask.sample(x: Float(gx) + 0.5, y: Float(gy) + 0.5, imageWidth: w, imageHeight: h)
+                        if landing > 0.98 {
+                            sampleBilinear(src, width: w, height: h, x: sx, y: sy, into: dst, at: o)
+                            continue
+                        }
+                        // The background here: unchanged, or (where the body used to be) filled
+                        // by mirroring the background just outside the old outline.
+                        var bg = (Float(src[o]), Float(src[o + 1]), Float(src[o + 2]), Float(src[o + 3]))
+                        if before > 0.02 {
+                            let length = (ox * ox + oy * oy).squareRoot()
+                            let ux = ox / length, uy = oy / length
+                            var t: Float = 0
+                            let maxT = length * 3 + 6
+                            while t < maxT, mask.sample(x: Float(gx) + 0.5 + ux * t, y: Float(gy) + 0.5 + uy * t,
+                                                        imageWidth: w, imageHeight: h) > 0.5 { t += 1 }
+                            var fx = Float(gx) + 0.5 + ux * (2 * t + 1), fy = Float(gy) + 0.5 + uy * (2 * t + 1)
+                            if fx < 0 || fy < 0 || fx > Float(w) || fy > Float(h)
+                                || mask.sample(x: fx, y: fy, imageWidth: w, imageHeight: h) > 0.5 {
+                                fx = Float(gx) + 0.5 + ux * (t + 1); fy = Float(gy) + 0.5 + uy * (t + 1)
+                            }
+                            var filled = [Float](repeating: 0, count: 4)
+                            sampleBilinearFloat(src, width: w, height: h, x: fx, y: fy, into: &filled)
+                            let m = min(1, before * 1.5)
+                            bg = (bg.0 + (filled[0] - bg.0) * m, bg.1 + (filled[1] - bg.1) * m,
+                                  bg.2 + (filled[2] - bg.2) * m, bg.3 + (filled[3] - bg.3) * m)
+                        }
+                        var person = [Float](repeating: 0, count: 4)
+                        sampleBilinearFloat(src, width: w, height: h, x: sx, y: sy, into: &person)
+                        let a = landing
+                        dst[o] = UInt8(min(255, person[0] * a + bg.0 * (1 - a) + 0.5))
+                        dst[o + 1] = UInt8(min(255, person[1] * a + bg.1 * (1 - a) + 0.5))
+                        dst[o + 2] = UInt8(min(255, person[2] * a + bg.2 * (1 - a) + 0.5))
+                        dst[o + 3] = UInt8(min(255, person[3] * a + bg.3 * (1 - a) + 0.5))
                     }
                 }
             }
@@ -202,6 +248,23 @@ enum Warper {
             }
         }
         return output
+    }
+
+    @inline(__always)
+    static func sampleBilinearFloat(_ src: UnsafeBufferPointer<UInt8>, width w: Int, height h: Int,
+                                    x: Float, y: Float, into out: inout [Float]) {
+        let fx = min(max(x - 0.5, 0), Float(w - 1))
+        let fy = min(max(y - 0.5, 0), Float(h - 1))
+        let x0 = Int(fx), y0 = Int(fy)
+        let x1 = min(x0 + 1, w - 1), y1 = min(y0 + 1, h - 1)
+        let tx = fx - Float(x0), ty = fy - Float(y0)
+        let i00 = (y0 * w + x0) * 4, i10 = (y0 * w + x1) * 4
+        let i01 = (y1 * w + x0) * 4, i11 = (y1 * w + x1) * 4
+        for c in 0..<4 {
+            let top = Float(src[i00 + c]) * (1 - tx) + Float(src[i10 + c]) * tx
+            let bottom = Float(src[i01 + c]) * (1 - tx) + Float(src[i11 + c]) * tx
+            out[c] = top * (1 - ty) + bottom * ty
+        }
     }
 
     @inline(__always)
@@ -262,4 +325,20 @@ extension CGVector {
     }
 
     init(from a: CGPoint, to b: CGPoint) { self.init(dx: b.x - a.x, dy: b.y - a.y) }
+}
+
+extension MaskBitmap {
+    /// The mask (0...1) at a point given in top-left pixels of a `imageWidth` × `imageHeight` image,
+    /// smoothly interpolated between mask pixels.
+    @inline(__always)
+    func sample(x: Float, y: Float, imageWidth: Int, imageHeight: Int) -> Float {
+        let mx = min(max(x / Float(imageWidth) * Float(width) - 0.5, 0), Float(width - 1))
+        let my = min(max(y / Float(imageHeight) * Float(height) - 0.5, 0), Float(height - 1))
+        let x0 = Int(mx), y0 = Int(my)
+        let x1 = min(x0 + 1, width - 1), y1 = min(y0 + 1, height - 1)
+        let tx = mx - Float(x0), ty = my - Float(y0)
+        let top = Float(pixels[y0 * width + x0]) * (1 - tx) + Float(pixels[y0 * width + x1]) * tx
+        let bottom = Float(pixels[y1 * width + x0]) * (1 - tx) + Float(pixels[y1 * width + x1]) * tx
+        return (top * (1 - ty) + bottom * ty) / 255
+    }
 }

@@ -8,6 +8,7 @@ import Vision
 enum Reshaper {
     static func plan(for analysis: PhotoAnalysis, recipe: EditRecipe) -> WarpPlan {
         var plan = WarpPlan()
+        plan.mask = analysis.personBitmap
         if recipe.isGroupEnabled(.face) {
             for face in analysis.faces {
                 plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap)
