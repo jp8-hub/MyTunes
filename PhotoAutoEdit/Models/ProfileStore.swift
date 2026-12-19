@@ -8,6 +8,16 @@ final class ProfileStore: ObservableObject {
     private static let groupsKey = "autoApplyGroups.v1"
     private static let habitsKey = "habitRecords.v1"
     private static let nameKey = "userName.v1"
+    private static let myFacesKey = "myFacePrints.v1"
+
+    /// Prints of the user's own face (from the photos they edited), so several-photo editing can
+    /// pick them out. Kept on the phone only; never a photo, only Vision's numbers.
+    var myFacePrints: [Data] { UserDefaults.standard.array(forKey: Self.myFacesKey) as? [Data] ?? [] }
+
+    func addMyFace(_ print: Data?) {
+        guard let print else { return }
+        UserDefaults.standard.set(Array((myFacePrints + [print]).suffix(12)), forKey: Self.myFacesKey)
+    }
 
     /// The user's first name, if they gave one. Kept on the phone only.
     @Published var userName: String { didSet { UserDefaults.standard.set(userName, forKey: Self.nameKey) } }
@@ -71,11 +81,14 @@ final class ProfileStore: ObservableObject {
     /// The recipe to start a new photo with: the profile, minus any switched-off groups.
     func recipeForNewPhoto() -> EditRecipe {
         var recipe = profile ?? .starter
-        for group in EditGroup.allCases { recipe.setGroup(group, enabled: isAutoApplied(group)) }
+        for group in EditGroup.allCases {
+            recipe.setGroup(group, enabled: true)
+            if !isAutoApplied(group) { recipe.setTune(group, on: false) }
+        }
         return recipe
     }
 
-    func reset() { profile = nil; habitRecords = [] }
+    func reset() { profile = nil; habitRecords = []; UserDefaults.standard.removeObject(forKey: Self.myFacesKey) }
 
     private func save() {
         let defaults = UserDefaults.standard

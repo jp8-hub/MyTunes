@@ -106,7 +106,7 @@ enum Warper {
         }
         guard var bitmap = RGBABitmap(image: image, extent: extent) else { return image }
         if !plan.ops.isEmpty { bitmap = warpLocal(bitmap, ops: plan.ops, mask: plan.mask) }
-        if let legs = plan.legs { bitmap = stretchRows(bitmap, legs: legs) }
+        if let legs = plan.legs { bitmap = stretchRows(bitmap, legs: legs, mask: plan.mask) }
         return bitmap.ciImage(at: extent.origin)
     }
 
@@ -178,6 +178,8 @@ enum Warper {
         }
 
         var output = source
+        // About one mask pixel, in photo pixels: how far the AI outline can be off.
+        let edgeSlack: Float = mask.map { max(2, Float(w) / Float(max($0.width, 1)) * 1.5) } ?? 2
         source.pixels.withUnsafeBufferPointer { src in
             output.pixels.withUnsafeMutableBufferPointer { dst in
                 for y in 0..<rh {
@@ -198,9 +200,17 @@ enum Warper {
                             sampleBilinear(src, width: w, height: h, x: sx, y: sy, into: dst, at: o)
                             continue
                         }
-                        // How much of a person lands here, and whether a person was here before.
+                        // How much of a person lands here, and whether a person was here before. The AI
+                        // outline sits a little inside the real edge, so "before" also looks a few pixels
+                        // around: otherwise a faint ghost of the old outline stays behind.
                         let landing = mask.sample(x: sx, y: sy, imageWidth: w, imageHeight: h)
-                        let before = mask.sample(x: Float(gx) + 0.5, y: Float(gy) + 0.5, imageWidth: w, imageHeight: h)
+                        var before = mask.sample(x: Float(gx) + 0.5, y: Float(gy) + 0.5, imageWidth: w, imageHeight: h)
+                        if before < 0.5 {
+                            for (ex, ey) in [(edgeSlack, 0), (-edgeSlack, 0), (0, edgeSlack), (0, -edgeSlack)] as [(Float, Float)] {
+                                before = max(before, 0.8 * mask.sample(x: Float(gx) + 0.5 + ex, y: Float(gy) + 0.5 + ey,
+                                                                       imageWidth: w, imageHeight: h))
+                            }
+                        }
                         if landing > 0.98 {
                             sampleBilinear(src, width: w, height: h, x: sx, y: sy, into: dst, at: o)
                             continue
@@ -214,12 +224,28 @@ enum Warper {
                             var t: Float = 0
                             let maxT = length * 3 + 6
                             while t < maxT, mask.sample(x: Float(gx) + 0.5 + ux * t, y: Float(gy) + 0.5 + uy * t,
-                                                        imageWidth: w, imageHeight: h) > 0.5 { t += 1 }
-                            var fx = Float(gx) + 0.5 + ux * (2 * t + 1), fy = Float(gy) + 0.5 + uy * (2 * t + 1)
-                            if fx < 0 || fy < 0 || fx > Float(w) || fy > Float(h)
-                                || mask.sample(x: fx, y: fy, imageWidth: w, imageHeight: h) > 0.5 {
-                                fx = Float(gx) + 0.5 + ux * (t + 1); fy = Float(gy) + 0.5 + uy * (t + 1)
+                                                        imageWidth: w, imageHeight: h) > 0.2 { t += 1 }
+                            // Step past the soft outline (and the hair-thin halo around it) before borrowing.
+                            t += edgeSlack
+                            // How wide is the background there? For a slit between an arm and the body,
+                            // its middle is borrowed, so the slit just gets wider (as it would with a
+                            // slimmer arm) instead of smearing its soft edges into lines.
+                            var gap: Float = 0
+                            while gap < edgeSlack * 3 + 4, mask.sample(x: Float(gx) + 0.5 + ux * (t + gap), y: Float(gy) + 0.5 + uy * (t + gap),
+                                                                       imageWidth: w, imageHeight: h) < 0.5 { gap += 1 }
+                            let narrow = gap < edgeSlack * 3 + 4
+                            var fx: Float, fy: Float
+                            if narrow {
+                                let middle = max(t - edgeSlack, t + gap / 2 - edgeSlack / 2)
+                                fx = Float(gx) + 0.5 + ux * middle; fy = Float(gy) + 0.5 + uy * middle
+                            } else {
+                                fx = Float(gx) + 0.5 + ux * (2 * t + 1); fy = Float(gy) + 0.5 + uy * (2 * t + 1)
+                                if fx < 0 || fy < 0 || fx > Float(w) || fy > Float(h)
+                                    || mask.sample(x: fx, y: fy, imageWidth: w, imageHeight: h) > 0.2 {
+                                    fx = Float(gx) + 0.5 + ux * (t + 1); fy = Float(gy) + 0.5 + uy * (t + 1)
+                                }
                             }
+                            fx = min(max(fx, 0), Float(w - 1)); fy = min(max(fy, 0), Float(h - 1))
                             var filled = [Float](repeating: 0, count: 4)
                             sampleBilinearFloat(src, width: w, height: h, x: fx, y: fy, into: &filled)
                             let m = min(1, before * 1.5)
@@ -240,7 +266,10 @@ enum Warper {
         return output
     }
 
-    private static func stretchRows(_ source: RGBABitmap, legs: LegStretch) -> RGBABitmap {
+    /// Stretches the rows between the feet and the hips. With a person mask only the person
+    /// stretches: the background (chair, floor, walls) stays exactly where it was, and a strip the
+    /// person moved away from is filled from the background beside it on the same row.
+    private static func stretchRows(_ source: RGBABitmap, legs: LegStretch, mask: MaskBitmap?) -> RGBABitmap {
         let w = source.width, h = source.height
         var output = source
         let height = CGFloat(h)
@@ -256,9 +285,41 @@ enum Warper {
                     let t = max(0, min(1, srcRow - Float(r0)))
                     if r0 == row && t < 0.001 { continue }
                     let a = r0 * w * 4, b = r1 * w * 4, o = row * w * 4
-                    for i in 0..<(w * 4) {
-                        let v = Float(src[a + i]) * (1 - t) + Float(src[b + i]) * t
-                        dst[o + i] = UInt8(min(255, v + 0.5))
+                    guard let mask else {
+                        for i in 0..<(w * 4) {
+                            let v = Float(src[a + i]) * (1 - t) + Float(src[b + i]) * t
+                            dst[o + i] = UInt8(min(255, v + 0.5))
+                        }
+                        continue
+                    }
+                    let sy = srcRow + 0.5, oy = Float(row) + 0.5
+                    for x in 0..<w {
+                        let fx = Float(x) + 0.5
+                        let landing = mask.sample(x: fx, y: sy, imageWidth: w, imageHeight: h)
+                        let before = mask.sample(x: fx, y: oy, imageWidth: w, imageHeight: h)
+                        if landing < 0.02 && before < 0.02 { continue }   // background stays put
+                        let p = x * 4
+                        var bg = (Float(src[o + p]), Float(src[o + p + 1]), Float(src[o + p + 2]), Float(src[o + p + 3]))
+                        if before > 0.02 && landing < 0.98 {
+                            // The person used to be here: borrow the nearest background on this row.
+                            var found = -1
+                            for d in 1..<min(w, 160) {
+                                if x - d >= 0, mask.sample(x: fx - Float(d), y: oy, imageWidth: w, imageHeight: h) < 0.1 { found = x - d; break }
+                                if x + d < w, mask.sample(x: fx + Float(d), y: oy, imageWidth: w, imageHeight: h) < 0.1 { found = x + d; break }
+                            }
+                            if found >= 0 {
+                                let q = o + found * 4
+                                let m = min(1, before * 1.5)
+                                bg = (bg.0 + (Float(src[q]) - bg.0) * m, bg.1 + (Float(src[q + 1]) - bg.1) * m,
+                                      bg.2 + (Float(src[q + 2]) - bg.2) * m, bg.3 + (Float(src[q + 3]) - bg.3) * m)
+                            }
+                        }
+                        let l = landing
+                        for c in 0..<4 {
+                            let person = Float(src[a + p + c]) * (1 - t) + Float(src[b + p + c]) * t
+                            let bgc = c == 0 ? bg.0 : c == 1 ? bg.1 : c == 2 ? bg.2 : bg.3
+                            dst[o + p + c] = UInt8(min(255, person * l + bgc * (1 - l) + 0.5))
+                        }
                     }
                 }
             }

@@ -41,6 +41,18 @@ struct MaskBitmap {
 
     func contains(_ point: CGPoint) -> Bool { value(at: point) > 127 }
 
+    /// True when some of the person lies within `radius` of the point (bottom-left pixels).
+    func isNear(_ point: CGPoint, within radius: CGFloat) -> Bool {
+        if contains(point) { return true }
+        for ring in [0.5, 1.0] as [CGFloat] {
+            for k in 0..<12 {
+                let a = CGFloat(k) * .pi / 6
+                if contains(CGPoint(x: point.x + cos(a) * radius * ring, y: point.y + sin(a) * radius * ring)) { return true }
+            }
+        }
+        return false
+    }
+
     /// Walks from `start` along `direction` and returns the first point that is
     /// outside the mask, or nil when it stays inside for `maxDistance` pixels.
     /// The start must be inside the mask.
@@ -106,6 +118,13 @@ struct PhotoAnalysis {
     /// Every person found, in a stable left-to-right order, and which one is being edited.
     var people: [PersonInfo] = []
     var mainIndex: Int?
+    /// Body edits go to every body found (several chosen people), not just the main one.
+    var editsAllBodies = false
+
+    /// The bodies the body edits reshape.
+    var bodiesToEdit: [BodyInfo] {
+        editsAllBodies ? bodies.filter { $0.joints.count >= 4 && $0.hasTorso } : [mainBody].compactMap { $0 }
+    }
 
     static func analyze(_ cgImage: CGImage) -> PhotoAnalysis {
         let size = CGSize(width: cgImage.width, height: cgImage.height)

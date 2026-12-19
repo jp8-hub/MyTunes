@@ -79,7 +79,10 @@ enum NeuralInpainter {
         // 2. Separate areas get their own cut-out, so small people far apart stay sharp.
         var result = image
         var filledAny = false
-        for box in regions(of: holeBitmap) {
+        let boxes = regions(of: holeBitmap)
+        // Nothing left to remove (for example everything painted was the protected person): done.
+        if boxes.isEmpty { lastFillUsedModel = true; return image }
+        for box in boxes {
             // Top-left rows → bottom-left Core Image coordinates.
             let ciBox = CGRect(x: extent.minX + box.minX, y: extent.minY + CGFloat(height) - box.maxY,
                                width: box.width, height: box.height)

@@ -156,7 +156,7 @@ enum PhotoEditor {
         let extent = input.extent
         var image = input
         let clamped = image.clampedToExtent()
-        let even = clamped.applyingGaussianBlur(sigma: Double(faceWidth) * 0.012).cropped(to: extent)
+        let even = clamped.applyingGaussianBlur(sigma: max(1.6, Double(faceWidth) * 0.012)).cropped(to: extent)
         let flatAreas = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
             .applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: 3, y: 3, z: 3, w: 0),

@@ -520,9 +520,13 @@ struct EditorView: View {
     @ViewBuilder
     private func controls(for group: EditGroup) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Toggle(isOn: Binding(get: { session.recipe.isGroupEnabled(group) },
-                                 set: { session.recipe.setGroup(group, enabled: $0) })) {
-                Text("\(group.title) edits").font(.headline)
+            Toggle(isOn: Binding(get: { session.recipe.isTuneOn(group) },
+                                 set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("MyTune \(group.title.lowercased())").font(.headline)
+                    Text(session.recipe.isTuneOn(group) ? "Your usual edits are on" : "Off: only what you change here is applied")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             if session.isAnalyzing {
@@ -645,10 +649,10 @@ struct EditorView: View {
         FeatureRow(feature: feature,
                    setting: Binding(get: { session.recipe[feature] },
                                     set: { value in
-                                        // Moving a slider always works: it switches its group back on if needed.
+                                        // Moving a slider changes only that edit. It never brings back the rest of the tune.
                                         var r = session.recipe
+                                        if !r.isGroupEnabled(feature.group) { r.setTune(feature.group, on: false) }
                                         r[feature] = value
-                                        if !r.isGroupEnabled(feature.group) { r.setGroup(feature.group, enabled: true) }
                                         session.recipe = r
                                     }))
     }

@@ -200,6 +200,8 @@ struct SetupView: View {
         looks.append(session.currentLook())
         finishedSessions.append(session)
         if let record = session.takeHabitRecord() { store.record(record) }
+        // Remember the user's face, so editing several photos can find them.
+        Task { store.addMyFace(await session.editedFacePrint()) }
         self.session = nil
         if finished.count >= photoCount {
             var profile = EditRecipe.learned(from: finished)

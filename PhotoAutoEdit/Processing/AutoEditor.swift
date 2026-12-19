@@ -17,7 +17,7 @@ enum AutoEditor {
         // Several people: the edits are for the main one (biggest, nearest the middle).
         if analysis.people.count > 1, let main = analysis.mainIndex { analysis = analysis.focused(on: main) }
         var recipe = recipe
-        if let target = recipe.lookTarget, recipe.isGroupEnabled(.background) {
+        if let target = recipe.lookTarget, recipe.isTuneOn(.background) {
             recipe = LookMatcher.match(source, recipe: recipe, target: target)
         }
         let erased = PhotoEditor.erase(source, analysis: analysis,

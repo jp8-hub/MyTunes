@@ -151,6 +151,7 @@ struct PhotoResultView: View {
                 Button("Remember") {
                     if let profile = store.profile {
                         store.profile = session.learnedProfile(from: profile)
+                        Task { store.addMyFace(await session.editedFacePrint()) }
                     }
                     session.markLearned()
                 }

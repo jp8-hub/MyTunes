@@ -9,7 +9,11 @@ import UIKit
 ///
 /// Test photos (Wikimedia Commons): "Portraits Libre Graphics Meeting 2016 London" (CC BY-SA 3.0),
 /// "Woman in blue dress walking on Como lakefront, from side" (CC BY-SA 3.0),
-/// "Girls at Columbia University" (CC BY-SA 2.0), "People at the Puri Beach in Puri, Odisha 01" (CC BY-SA 4.0).
+/// "Girls at Columbia University" (CC BY-SA 2.0), "People at the Puri Beach in Puri, Odisha 01" (CC BY-SA 4.0);
+/// sitting: "School girl with an iPad (6659992675)" (CC BY 2.0), "Fleet Girl Wearing Equitment on Floor of
+/// Yard 20140705" (CC BY 3.0), "A woman sitting on a bench in Autumn (13 October 2018)" (CC BY-SA 2.0),
+/// "Knitted Dress as additional warm layer over street clothing - ginger woman sitting on …" (CC BY-SA 4.0),
+/// "Young woman wearing athleisure and sitting on a bench in Madison, Wisconsin 2020" (CC BY 2.0).
 @MainActor
 enum SelfTest {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("-selftest") }
@@ -17,7 +21,18 @@ enum SelfTest {
     /// The `-iphone.heic` copies are stored like iPhone camera photos: big, HEIC, Display P3 and
     /// rotated with an orientation tag, so the self-test also covers that path.
     static let photos = ["selftest-portrait.jpg", "selftest-side.jpg", "selftest-group.jpg", "selftest-beach.jpg",
-                         "selftest-side-iphone.heic", "selftest-group-iphone.heic"]
+                         "selftest-side-iphone.heic", "selftest-group-iphone.heic",
+                         // Not standing: sitting on the floor, on benches, legs crossed, perched.
+                         "selftest-sit-floor.jpg", "selftest-sit-floor2.jpg", "selftest-sit-bench.jpg",
+                         "selftest-sit-crossed.jpg", "selftest-sit-perch.jpg"]
+
+    /// The owner's own test photos, copied onto the phone into Documents/private-tests (never in the app or in git).
+    static var privatePhotos: [URL] {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("private-tests")
+        return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["jpg", "jpeg", "heic", "png"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 
     struct Result { var name: String; var passed: Bool; var detail: String }
     static var results: [Result] = []
@@ -44,6 +59,13 @@ enum SelfTest {
             await testPipeline(name, image: image)
             await testSession(name, image: image)
             if name.hasSuffix("heic") { await testUserFlow(name, image: image, recipe: mine) }
+        }
+        for (i, url) in privatePhotos.enumerated() {
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { continue }
+            let name = "private-\(i + 1)"
+            log("[\(name)] is \(url.lastPathComponent)")
+            await testPipeline(name, image: image)
+            await testUserFlow(name, image: image, recipe: mine)
         }
         let failed = results.filter { !$0.passed }
         log("SELFTEST SUMMARY: \(results.count - failed.count)/\(results.count) passed in \(Int(-started.timeIntervalSinceNow)) s")
@@ -99,6 +121,7 @@ enum SelfTest {
                 if !isFace && analysis.mainBody == nil && analysis.personBitmap == nil { continue }
                 var line: [String] = []
                 var best = 0
+                var worstBackground = 0.0
                 for amount in feature.range.lowerBound < 0 ? [-1.0, 1.0] : [1.0] {
                     let r = SelfTest.recipe(feature, amount)
                     let plan = Reshaper.plan(for: analysis, recipe: r)
@@ -109,12 +132,19 @@ enum SelfTest {
                     let d = SelfTest.diff(base, CIImage(image: shown) ?? edited)
                     let draft = SelfTest.diff(draftBase, PhotoEditor.render(draftSource, analysis: draftAnalysis, recipe: r))
                     best = max(best, min(d.changed, draft.changed * 4))
+                    if feature.group == .body, let bitmap = analysis.personBitmap {
+                        // Safety: a body edit may only move the person, never the room around them.
+                        let bg = SelfTest.backgroundChange(base, edited, person: bitmap)
+                        worstBackground = max(worstBackground, bg)
+                        line.append(String(format: "background changed %.2f%%", bg))
+                    }
                     line.append(String(format: "%+d: ops %d move %.0fpx, changed %d px (max diff %d), live render %d ms", Int(amount * 100),
                                        plan.ops.count + (plan.legs == nil ? 0 : 1), plan.maxShift, d.changed, d.maxDiff, ms))
                     _ = draft
                 }
-                if [.noseWidth, .faceWidth, .faceHeight, .eyeSize, .doubleChin, .arms, .waist, .shoulders].contains(feature) {
-                    let r = SelfTest.recipe(feature, -1)
+                if [.noseWidth, .faceWidth, .faceHeight, .eyeSize, .doubleChin, .arms, .waist, .shoulders, .hips, .lengthenLegs].contains(feature),
+                   available.contains(feature) {
+                    let r = SelfTest.recipe(feature, feature == .lengthenLegs ? 1 : -1)
                     let plan = Reshaper.plan(for: analysis, recipe: r)
                     var box = CGRect.null
                     for op in plan.ops { box = box.union(op.bounds.insetBy(dx: op.bounds.width / 3, dy: op.bounds.height / 3)) }
@@ -122,9 +152,16 @@ enum SelfTest {
                 }
                 // A body part that isn't in the photo (no waist in a head-and-shoulders shot) is offered nowhere: skip it.
                 if !available.contains(feature) && best == 0 && feature.group == .body {
-                    SelfTest.log("SKIP \(name) \(feature.rawValue): not in this photo"); continue
+                    Diag.log("SKIP \(name) \(feature.rawValue): not in this photo"); continue
+                }
+                if !available.contains(feature) && best == 0 && feature == .lengthenLegs {
+                    Diag.log("SKIP \(name) lengthenLegs: \(PhotoAnalysis.missingReason(for: feature))"); continue
                 }
                 rec(feature.rawValue, best > 20, (available.contains(feature) ? "" : "[not offered] ") + line.joined(separator: " | "))
+                if feature.group == .body && analysis.personBitmap != nil {
+                    rec("\(feature.rawValue) keeps background", worstBackground < 1.0,
+                        String(format: "at most %.2f%% of the background changed (limit 1%%)", worstBackground))
+                }
             }
 
             // Erase: a brush stroke over the middle of the photo, then other people.
@@ -318,6 +355,34 @@ enum SelfTest {
             if let m, m.pixels[i] > 127 { sum += Double(d); count += 1 }
         }
         return Diff(changed: changed, maxDiff: maxDiff, meanInMask: count > 0 ? sum / Double(count) : 0)
+    }
+}
+
+extension SelfTest {
+    /// Percent of the background (everything more than 3 % of the photo width away from any person)
+    /// that changed visibly between `a` and `b`.
+    nonisolated static func backgroundChange(_ a: CIImage, _ b: CIImage, person: MaskBitmap) -> Double {
+        let extent = a.extent.integral
+        guard let pa = RGBABitmap(image: a, extent: extent), let pb = RGBABitmap(image: b, extent: extent) else { return 100 }
+        let w = pa.width, h = pa.height
+        let r = Float(w) * 0.03
+        var total = 0, changed = 0
+        for y in stride(from: 0, to: h, by: 2) {
+            for x in stride(from: 0, to: w, by: 2) {
+                let fx = Float(x) + 0.5, fy = Float(y) + 0.5
+                var near = false
+                for (ox, oy) in [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r), (r * 0.7, r * 0.7), (-r * 0.7, r * 0.7),
+                                 (r * 0.7, -r * 0.7), (-r * 0.7, -r * 0.7)] as [(Float, Float)]
+                where person.sample(x: fx + ox, y: fy + oy, imageWidth: w, imageHeight: h) > 0.1 { near = true; break }
+                if near { continue }
+                total += 1
+                let o = (y * w + x) * 4
+                let d = abs(Int(pa.pixels[o]) - Int(pb.pixels[o])) + abs(Int(pa.pixels[o + 1]) - Int(pb.pixels[o + 1]))
+                    + abs(Int(pa.pixels[o + 2]) - Int(pb.pixels[o + 2]))
+                if d > 30 { changed += 1 }
+            }
+        }
+        return total > 0 ? Double(changed) * 100 / Double(total) : 0
     }
 }
 

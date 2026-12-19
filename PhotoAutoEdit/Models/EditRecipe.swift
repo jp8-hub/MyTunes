@@ -195,6 +195,43 @@ struct EditRecipe: Codable, Equatable {
 
     func isGroupEnabled(_ group: EditGroup) -> Bool { groupEnabled[group.rawValue] ?? true }
 
+    /// MyTune values of a group the user switched off for this photo, kept so switching it back on
+    /// restores them. While a group's tune is off its sliders start at 0 and still work on their own.
+    var heldTune: [String: [String: FeatureSetting]]?
+
+    func isTuneOn(_ group: EditGroup) -> Bool { isGroupEnabled(group) && heldTune?[group.rawValue] == nil }
+
+    /// Takes the tune out of a group (all its edits back to "none") or puts it back. Sliders the
+    /// user moved by hand in the meantime keep their hand-made value.
+    mutating func setTune(_ group: EditGroup, on: Bool) {
+        if !isGroupEnabled(group) {
+            // Old style "group off": its stored values are the tune.
+            setGroup(group, enabled: true)
+            if on { return }
+        }
+        if on {
+            guard let held = heldTune?[group.rawValue] else { return }
+            for feature in group.features {
+                let current = self[feature]
+                let untouched = feature.isSliderOnly ? abs(current.amount) < 0.005 : !current.enabled
+                if untouched, let value = held[feature.rawValue] { self[feature] = value }
+            }
+            heldTune?[group.rawValue] = nil
+            if heldTune?.isEmpty == true { heldTune = nil }
+        } else {
+            guard heldTune?[group.rawValue] == nil else { return }
+            var held: [String: FeatureSetting] = [:]
+            for feature in group.features {
+                held[feature.rawValue] = self[feature]
+                var cleared = self[feature]
+                if feature.isSliderOnly { cleared.amount = 0 } else { cleared.enabled = false }
+                self[feature] = cleared
+            }
+            if heldTune == nil { heldTune = [:] }
+            heldTune?[group.rawValue] = held
+        }
+    }
+
     mutating func setGroup(_ group: EditGroup, enabled: Bool) { groupEnabled[group.rawValue] = enabled }
 
     /// True when this edit should actually be applied to the photo.

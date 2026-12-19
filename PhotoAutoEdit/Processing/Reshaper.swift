@@ -14,13 +14,33 @@ enum Reshaper {
                 plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap)
             }
         }
-        if recipe.isGroupEnabled(.body), let body = analysis.mainBody {
+        if recipe.isGroupEnabled(.body) {
+          for body in analysis.bodiesToEdit {
             let mask = analysis.personBitmap
-            plan.ops += waist(body, mask: mask, value: recipe.amount(.waist))
-            plan.ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
-            plan.ops += arms(body, mask: mask, value: recipe.amount(.arms))
-            plan.ops += hips(body, mask: mask, value: recipe.amount(.hips))
-            plan.legs = legs(body, analysis: analysis, amount: recipe.amount(.lengthenLegs))
+            guard let scale = plausibleSize(of: body, in: analysis) else {
+                Diag.log("Body edits skipped: the found joints do not fit together")
+                continue
+            }
+            var ops: [WarpOp] = []
+            ops += waist(body, mask: mask, value: recipe.amount(.waist))
+            ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
+            ops += arms(body, mask: mask, value: recipe.amount(.arms))
+            ops += hips(body, mask: mask, value: recipe.amount(.hips))
+            // Hard limits: no move bigger than a small part of the body, no reach beyond it, and
+            // nothing that starts away from the person (a wrong joint must not move the room).
+            plan.ops += ops.compactMap { op -> WarpOp? in
+                var op = op
+                if let mask, !mask.isNear(op.center, within: scale * 0.15) { return nil }
+                op.reachInside = min(op.reachInside, scale * 0.6)
+                op.reachOutside = min(op.reachOutside, scale * 0.6)
+                op.reachAlong = min(op.reachAlong, scale * 0.8)
+                if case .push(let direction, let shift) = op.kind {
+                    op.kind = .push(direction: direction, shift: max(-scale * 0.12, min(scale * 0.12, shift)))
+                }
+                return op
+            }
+            if plan.legs == nil { plan.legs = legs(body, analysis: analysis, amount: recipe.amount(.lengthenLegs)) }
+          }
         }
         return plan
     }
@@ -195,6 +215,29 @@ enum Reshaper {
 
     private typealias Joint = VNHumanBodyPoseObservation.JointName
 
+    /// The size of the body (torso length, or shoulder width), when the joints make sense
+    /// together and with the face. Nil for a skeleton that cannot be right.
+    static func plausibleSize(of body: BodyInfo, in analysis: PhotoAnalysis) -> CGFloat? {
+        let t = torso(body)
+        let size = max(t?.length ?? 0, shoulderWidth(body) ?? 0)
+        guard size > 8 else { return nil }
+        let photo = max(analysis.size.width, analysis.size.height)
+        guard size < photo * 0.9 else { return nil }
+        if let neck = body.joints[.neck] ?? body.joints[.nose],
+           let face = analysis.faces.min(by: { hypot($0.bounds.midX - neck.x, $0.bounds.midY - neck.y)
+                                              < hypot($1.bounds.midX - neck.x, $1.bounds.midY - neck.y) }) {
+            let fh = face.bounds.height
+            if let t, t.length > fh * 7 || t.length < fh * 0.5 { return nil }
+            if let sw = shoulderWidth(body), sw > fh * 5 { return nil }
+        }
+        if let mask = analysis.personBitmap, let t {
+            // The torso has to lie on the person.
+            let middle = mid(t.hip, t.shoulder)
+            if !mask.isNear(middle, within: size * 0.25) { return nil }
+        }
+        return size
+    }
+
     private static func mid(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
 
     /// Hip centre, shoulder centre and torso length, when the joints were found.
@@ -353,6 +396,9 @@ enum Reshaper {
         let knees = [body.joints[.leftKnee], body.joints[.rightKnee]].compactMap { $0 }
         guard !knees.isEmpty else { return nil }
         let ankles = [body.joints[.leftAnkle], body.joints[.rightAnkle]].compactMap { $0 }
+        // Only straight, upright legs can be stretched with a vertical stretch. Sitting, kneeling,
+        // crossed or bent legs would drag the chair, table and floor along, so the tool is left out there.
+        guard legsAreStraight(body, torso: t) else { return nil }
         let lowest = (ankles + knees).map(\.y).min() ?? t.hip.y
         // Feet are a little below the ankles; if no ankles, the legs run out of the photo.
         let footY = ankles.isEmpty ? 0 : max(0, lowest - t.length * 0.12)
@@ -365,6 +411,45 @@ enum Reshaper {
         guard t.hip.y > footY + 4, headTop > t.hip.y else { return nil }
         return LegStretch(footY: footY, hipY: t.hip.y, headTopY: min(headTop, analysis.size.height),
                           amount: CGFloat(amount))
+    }
+}
+
+extension Reshaper {
+    /// True when the legs stand roughly upright: thighs and shins point down, the knees are not
+    /// bent much, and the legs do not cross. Bottom-left pixels, so "down" is -y.
+    static func legsAreStraight(_ body: BodyInfo, torso t: (hip: CGPoint, shoulder: CGPoint, length: CGFloat)) -> Bool {
+        let j = body.joints
+        // The body has to stand upright too (not lying or leaning far).
+        let up = CGVector(dx: t.shoulder.x - t.hip.x, dy: t.shoulder.y - t.hip.y).normalized
+        guard up.dy > 0.85 else { return false }
+        func pointsDown(_ a: CGPoint, _ b: CGPoint, within degrees: CGFloat) -> Bool {
+            let v = CGVector(dx: b.x - a.x, dy: b.y - a.y)
+            let length = hypot(v.dx, v.dy)
+            guard length > 2 else { return false }
+            return -v.dy / length > cos(degrees * .pi / 180)
+        }
+        var legs = 0
+        for (hipName, kneeName, ankleName) in [(Joint.leftHip, Joint.leftKnee, Joint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)] {
+            guard let knee = j[kneeName] else { continue }
+            let hip = j[hipName] ?? t.hip
+            guard pointsDown(hip, knee, within: 25) else { return false }
+            // A thigh much shorter than usual is seen end-on: the person sits facing the camera.
+            guard hypot(knee.x - hip.x, knee.y - hip.y) > t.length * 0.55 else { return false }
+            if let ankle = j[ankleName] {
+                guard pointsDown(knee, ankle, within: 30) else { return false }
+                let thigh = CGVector(dx: knee.x - hip.x, dy: knee.y - hip.y).normalized
+                let shin = CGVector(dx: ankle.x - knee.x, dy: ankle.y - knee.y).normalized
+                guard thigh.dx * shin.dx + thigh.dy * shin.dy > cos(35 * .pi / 180) else { return false }
+            }
+            legs += 1
+        }
+        guard legs > 0 else { return false }
+        // Crossed legs: the knees sit the other way round than the hips.
+        if let lh = j[.leftHip], let rh = j[.rightHip], let lk = j[.leftKnee], let rk = j[.rightKnee] {
+            let hipOrder = lh.x - rh.x, kneeOrder = lk.x - rk.x
+            if hipOrder * kneeOrder < 0, abs(kneeOrder) > t.length * 0.05 { return false }
+        }
+        return true
     }
 }
 
@@ -407,7 +492,7 @@ extension PhotoAnalysis {
     static func missingReason(for feature: EditFeature) -> String {
         switch feature.group {
         case .face: return feature == .whitenTeeth ? "no teeth showing" : "no face found"
-        case .body: return feature == .lengthenLegs ? "legs not visible" : "body not found"
+        case .body: return feature == .lengthenLegs ? "only for standing, straight legs" : "body not found"
         case .background:
             switch feature {
             case .removePeople: return "no other people"

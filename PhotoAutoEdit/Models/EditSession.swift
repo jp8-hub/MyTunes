@@ -20,8 +20,9 @@ final class EditSession: ObservableObject, Identifiable {
     @Published private(set) var selectedPerson: Int?
 
     func selectPerson(_ index: Int) {
-        guard let fullAnalysis, fullAnalysis.people.indices.contains(index), index != selectedPerson else { return }
+        guard let fullAnalysis, fullAnalysis.people.indices.contains(index), index != selectedPerson || focusCentres != nil else { return }
         selectedPerson = index
+        focusCentres = nil
         analysis = fullAnalysis.focused(on: index)
         available = analysis?.availableFeatures() ?? []
         draft = nil
@@ -85,7 +86,11 @@ final class EditSession: ObservableObject, Identifiable {
     private var eraseTask: Task<Void, Never>?
 
     /// - Parameter isAutoEdit: true when the recipe is the user's MyTune, applied to a new photo.
-    init(image: UIImage, recipe: EditRecipe, isAutoEdit: Bool = false) {
+    /// Several chosen people (centres as fractions of the photo, bottom-left), from editing several photos.
+    private var focusCentres: [CGPoint]?
+
+    init(image: UIImage, recipe: EditRecipe, isAutoEdit: Bool = false, focusCentres: [CGPoint]? = nil) {
+        self.focusCentres = focusCentres
         original = image
         self.recipe = recipe
         previewSource = CIImage(image: image.resized(maxSide: 1600)) ?? CIImage()
@@ -103,7 +108,13 @@ final class EditSession: ObservableObject, Identifiable {
             } else {
                 Diag.log("Photo analysis failed: no CGImage from the preview")
             }
-            if let full = result?.0, full.people.count > 1, let main = full.mainIndex {
+            if let full = result?.0, let centres = focusCentres, full.people.count > 1 {
+                let chosen = Array(Set(centres.compactMap { full.personIndex(nearest: $0) })).sorted()
+                self.selectedPerson = chosen.first
+                self.analysis = full.focused(onPeople: chosen)
+                self.available = self.analysis?.availableFeatures() ?? []
+                self.peopleThumbnails = self.makeThumbnails(full)
+            } else if let full = result?.0, full.people.count > 1, let main = full.mainIndex {
                 self.selectedPerson = main
                 self.analysis = full.focused(on: main)
                 self.available = self.analysis?.availableFeatures() ?? []
@@ -113,7 +124,7 @@ final class EditSession: ObservableObject, Identifiable {
                 self.available = result?.1 ?? []
             }
             // Bring this photo to the learned look: a dark photo gets more brightness than a bright one.
-            if let target = self.recipe.lookTarget, self.recipe.isGroupEnabled(.background) {
+            if let target = self.recipe.lookTarget, self.recipe.isTuneOn(.background) {
                 let start = self.recipe
                 let matched = await Task.detached(priority: .userInitiated) {
                     LookMatcher.match(source, recipe: start, target: target)
@@ -246,6 +257,17 @@ final class EditSession: ObservableObject, Identifiable {
             updated.lookTarget = target
         }
         return updated
+    }
+
+    /// The print of the edited person's face (the user, while they set up or remember their tune).
+    func editedFacePrint() async -> Data? {
+        guard let analysis, let face = analysis.faces.max(by: { $0.bounds.width < $1.bounds.width }) else { return nil }
+        let source = previewSource
+        return await Task.detached(priority: .utility) { () -> Data? in
+            guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent),
+                  let print = FacePrints.print(of: face, in: cg) else { return nil }
+            return FacePrints.archive(print)
+        }.value
     }
 
     /// Marks the current edits as MyTune's, so they are not offered for learning again.
@@ -439,12 +461,15 @@ final class EditSession: ObservableObject, Identifiable {
     func renderFullSize() async -> UIImage? {
         let recipe = recipe, strokes = strokes, crop = crop, smooth = smoothStrokes
         let chosen = selectedPerson.flatMap { fullAnalysis?.normalizedCentre(of: $0) }
+        let centres = focusCentres
         guard let source = CIImage(image: original) else { return nil }
         return await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
             var analysis = PhotoAnalysis.analyze(cg)
             // The same person as in the preview: the one at the same place in the photo.
-            if let chosen, let index = analysis.personIndex(nearest: chosen) { analysis = analysis.focused(on: index) }
+            if let centres, analysis.people.count > 1 {
+                analysis = analysis.focused(onPeople: Array(Set(centres.compactMap { analysis.personIndex(nearest: $0) })).sorted())
+            } else if let chosen, let index = analysis.personIndex(nearest: chosen) { analysis = analysis.focused(on: index) }
             let base = CIImage(cgImage: cg)
             let erased = PhotoEditor.erase(base, analysis: analysis, removePeople: recipe.isActive(.removePeople), strokes: strokes)
             let edited = PhotoEditor.render(erased, analysis: analysis, recipe: recipe, smoothStrokes: smooth)
