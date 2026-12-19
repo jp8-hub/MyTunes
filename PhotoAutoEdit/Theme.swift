@@ -29,4 +29,158 @@ enum Theme {
         })
     }
     // Text uses Apple's system font (SF Pro), which SwiftUI uses by default.
+
+    /// White cards on the warm page (a raised dark grey in dark mode).
+    static let card = Color(UIColor { $0.userInterfaceStyle == .dark ? .secondarySystemBackground : .white })
+
+    /// Spacing scale.
+    enum Space {
+        static let xs: CGFloat = 4, s: CGFloat = 8, m: CGFloat = 12, l: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 28
+    }
+
+    /// Corner radii.
+    enum Radius {
+        static let s: CGFloat = 12, m: CGFloat = 16, l: CGFloat = 20, xl: CGFloat = 28
+    }
+
+    /// Type scale (system font, grows with Dynamic Type).
+    enum Font {
+        static let largeTitle = SwiftUI.Font.largeTitle.weight(.bold)
+        static let title = SwiftUI.Font.title2.weight(.bold)
+        static let sectionTitle = SwiftUI.Font.title3.weight(.bold)
+        static let rowTitle = SwiftUI.Font.body.weight(.semibold)
+        static let body = SwiftUI.Font.body
+        static let caption = SwiftUI.Font.footnote
+        static let overline = SwiftUI.Font.caption.weight(.semibold)
+    }
+
+    /// The app's spring for things that move or appear.
+    static let spring = Animation.spring(response: 0.38, dampingFraction: 0.86)
+}
+
+/// A white card with a 1 pt hairline border and a soft shadow.
+struct CardBackground: ViewModifier {
+    var radius: CGFloat = Theme.Radius.l
+    var padding: CGFloat? = Theme.Space.l
+    func body(content: Content) -> some View {
+        content
+            .padding(padding ?? 0)
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.045), radius: 14, y: 6)
+    }
+}
+
+extension View {
+    /// MyTune's card look.
+    func card(radius: CGFloat = Theme.Radius.l, padding: CGFloat? = Theme.Space.l) -> some View {
+        modifier(CardBackground(radius: radius, padding: padding))
+    }
+}
+
+/// The main action: an ink capsule with white text (white on ink in dark mode turns around).
+struct PrimaryButtonStyle: ButtonStyle {
+    var tint: Color = Theme.ink
+    func makeBody(configuration: Configuration) -> some View {
+        PrimaryBody(configuration: configuration, tint: tint)
+    }
+    private struct PrimaryBody: View {
+        let configuration: Configuration
+        let tint: Color
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.colorScheme) private var scheme
+        var body: some View {
+            configuration.label
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint == Theme.ink ? Color(UIColor.systemBackground) : .white)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .padding(.horizontal, Theme.Space.l)
+                .background(Capsule().fill(tint))
+                .opacity(enabled ? (configuration.isPressed ? 0.86 : 1) : 0.4)
+                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .animation(Theme.spring, value: configuration.isPressed)
+        }
+    }
+}
+
+/// The second action: white with a hairline border.
+struct SecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .padding(.horizontal, Theme.Space.l)
+            .background(Capsule().fill(Theme.card))
+            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(Theme.spring, value: configuration.isPressed)
+    }
+}
+
+/// A round "glass" button for top bars (back, share and the like).
+struct GlassIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Theme.ink)
+            .frame(width: 40, height: 40)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(Theme.hairline.opacity(0.8), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(Theme.spring, value: configuration.isPressed)
+    }
+}
+
+/// A small soft square with a blush symbol, in front of a row.
+struct IconTile: View {
+    let symbol: String
+    var size: CGFloat = 32
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.47, weight: .semibold))
+            .foregroundStyle(Theme.blush)
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).fill(Theme.soft))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A value like "+45" in a little pill (grey when it's 0).
+struct ValuePill: View {
+    let text: String
+    var active = true
+    var body: some View {
+        Text(text)
+            .font(.footnote.weight(.semibold)).monospacedDigit()
+            .foregroundStyle(active ? Theme.blush : Theme.muted)
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(Capsule().fill(active ? Theme.soft : Theme.hairline.opacity(0.6)))
+    }
+}
+
+/// A short message at the bottom that goes away by itself (with a haptic), instead of an alert.
+struct Toast: View {
+    let text: String
+    var symbol = "checkmark.circle.fill"
+    var body: some View {
+        Label(text, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color(UIColor.systemBackground))
+            .labelStyle(ToastLabel())
+            .padding(.horizontal, 18).padding(.vertical, 13)
+            .background(Capsule().fill(Theme.ink))
+            .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
+            .padding(.horizontal, 24)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .accessibilityAddTraits(.isStaticText)
+    }
+    private struct ToastLabel: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 8) { configuration.icon.foregroundStyle(Theme.blush); configuration.title }
+        }
+    }
 }

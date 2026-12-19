@@ -77,6 +77,7 @@ enum SelfTest {
         testRedoSetup()
         await testPersonLayer()
         await testEyeColour()
+        await testLivePhoto()
         for name in ["selftest-group.jpg", "selftest-side-iphone.heic"] {
             if let url = Bundle.main.url(forResource: name, withExtension: nil), let image = UIImage(contentsOfFile: url.path) {
                 await testStress(name, image: image)
@@ -511,7 +512,7 @@ enum SelfTest {
         }
     }
 
-    private static func record(_ name: String, _ passed: Bool, _ detail: String) {
+    static func record(_ name: String, _ passed: Bool, _ detail: String) {
         results.append(Result(name: name, passed: passed, detail: detail))
         log("\(passed ? "PASS" : "FAIL") \(name): \(detail)")
     }

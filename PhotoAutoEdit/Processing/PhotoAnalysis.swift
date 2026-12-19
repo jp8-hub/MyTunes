@@ -367,26 +367,51 @@ extension CIImage {
 extension PhotoAnalysis {
     /// The same analysis for a copy of the photo scaled by `factor`: used for the fast,
     /// smaller preview while a slider is being dragged.
+    /// A face with every point moved by `t`.
+    static func moved(_ face: FaceInfo, by t: CGAffineTransform) -> FaceInfo {
+        func points(_ list: [CGPoint]) -> [CGPoint] { list.map { $0.applying(t) } }
+        var f = face
+        f.bounds = face.bounds.applying(t)
+        f.leftEye = points(face.leftEye)
+        f.rightEye = points(face.rightEye)
+        f.nose = points(face.nose)
+        f.innerLips = points(face.innerLips)
+        f.outerLips = points(face.outerLips)
+        f.contour = points(face.contour)
+        f.leftBrow = points(face.leftBrow)
+        f.rightBrow = points(face.rightBrow)
+        f.leftPupil = points(face.leftPupil)
+        f.rightPupil = points(face.rightPupil)
+        return f
+    }
+
+    /// One face found by Vision on a whole picture of `size` pixels.
+    static func faceInfo(_ face: VNFaceObservation, size: CGSize) -> FaceInfo? {
+        faceInfo(face, cropSize: size) { $0 }
+    }
+
+    /// Faces, joints and outlines moved by `t` (a shift for Live Photo frames; masks move along).
+    func transformed(by t: CGAffineTransform, size newSize: CGSize) -> PhotoAnalysis {
+        var result = self
+        result.size = newSize
+        let frame = CGRect(origin: .zero, size: newSize)
+        result.faces = faces.map { Self.moved($0, by: t) }
+        result.bodies = bodies.map { body in
+            var b = body
+            b.joints = body.joints.mapValues { $0.applying(t) }
+            return b
+        }
+        result.personMask = personMask?.transformed(by: t).cropped(to: frame)
+        result.mainPersonMask = mainPersonMask?.transformed(by: t).cropped(to: frame)
+        result.otherPeopleMask = otherPeopleMask?.transformed(by: t).cropped(to: frame)
+        return result
+    }
+
     func scaled(by factor: CGFloat) -> PhotoAnalysis {
         let t = CGAffineTransform(scaleX: factor, y: factor)
-        func points(_ list: [CGPoint]) -> [CGPoint] { list.map { $0.applying(t) } }
         var result = self
         result.size = CGSize(width: (size.width * factor).rounded(), height: (size.height * factor).rounded())
-        result.faces = faces.map { face in
-            var f = face
-            f.bounds = face.bounds.applying(t)
-            f.leftEye = points(face.leftEye)
-            f.rightEye = points(face.rightEye)
-            f.nose = points(face.nose)
-            f.innerLips = points(face.innerLips)
-            f.outerLips = points(face.outerLips)
-            f.contour = points(face.contour)
-            f.leftBrow = points(face.leftBrow)
-            f.rightBrow = points(face.rightBrow)
-            f.leftPupil = points(face.leftPupil)
-            f.rightPupil = points(face.rightPupil)
-            return f
-        }
+        result.faces = faces.map { Self.moved($0, by: t) }
         result.bodies = bodies.map { body in
             var b = body
             b.joints = body.joints.mapValues { $0.applying(t) }

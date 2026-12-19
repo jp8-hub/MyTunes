@@ -266,11 +266,47 @@ final class EditSession: ObservableObject, Identifiable {
     }
 
     static func load(from item: PhotosPickerItem, recipe: EditRecipe, isAutoEdit: Bool = false) async -> EditSession? {
+        async let liveLoad = LiveSource.load(from: item)
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data) else { return nil }
         let session = EditSession(image: image.resized(maxSide: 4096), recipe: recipe, isAutoEdit: isAutoEdit)
         session.origin = PhotoOrigin(data: data)
+        session.live = await liveLoad
         return session
+    }
+
+    // MARK: Live Photos
+
+    /// The picked photo's movie, when it is a Live Photo.
+    @Published var live: LiveSource?
+    /// Save it as a Live Photo (the user can switch to a still photo).
+    @Published var keepLive = true
+
+    /// What can't move with the Live Photo's movie yet (body, erase, brushes, crop): saved as a still.
+    var liveBlockers: [String] {
+        guard live != nil else { return [] }
+        var out = LiveTune.liveRecipe(recipe).leftOut.map(\.title)
+        if !strokes.isEmpty { out.append("Erase brush") }
+        if !smoothStrokes.isEmpty { out.append("Smooth brush") }
+        if crop.isCropped { out.append("Crop") }
+        return out
+    }
+
+    /// The tuned photo and movie, ready to save as one Live Photo.
+    func exportLive(progress: @escaping (Double) -> Void) async -> (photo: URL, video: URL)? {
+        guard let live, let analysis else { return nil }
+        guard let photo = await exportFile() else { return nil }
+        let video = FileManager.default.temporaryDirectory.appendingPathComponent("MyTune-live-\(Int(Date().timeIntervalSince1970)).mov")
+        let recipe = recipe, key = previewSource
+        do {
+            try await LiveExport.renderMovie(live.video, keyAnalysis: analysis, keyImage: key, recipe: recipe, to: video,
+                                             progress: { p in Task { @MainActor in progress(p) } })
+        } catch {
+            Diag.error("Live movie", error)
+            return nil
+        }
+        if let id = live.identifier { _ = LiveExport.stamp(id, into: photo) }
+        return (photo, video)
     }
 
     func dismissAppliedNote() { appliedNote = nil }

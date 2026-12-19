@@ -102,39 +102,46 @@ struct SetupView: View {
                     .padding(.top, 6)
 
                 progressDots.padding(.top, 22)
+                if !finishedSessions.isEmpty { photoCards.padding(.top, 22) }
 
                 if finished.isEmpty {
-                    TextField("Your first name (optional)", text: $store.userName)
-                        .textContentType(.givenName)
-                        .submitLabel(.done)
-                        .multilineTextAlignment(.center)
-                        .padding(.vertical, 12)
-                        .background(Color(.secondarySystemBackground).opacity(0.85), in: Capsule())
-                        .padding(.horizontal, 60)
-                        .padding(.top, 22)
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.crop.circle").font(.title3).foregroundStyle(Theme.blush)
+                        TextField("Your first name (optional)", text: $store.userName)
+                            .font(Theme.Font.rowTitle)
+                            .textContentType(.givenName)
+                            .submitLabel(.done)
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 14)
+                    .background(Capsule().fill(Theme.card))
+                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.04), radius: 10, y: 4)
+                    .padding(.horizontal, 40)
+                    .padding(.top, 24)
                 }
 
-                VStack(alignment: .leading, spacing: 18) {
-                    step(1, "Edit \(photoCount) test photos", "Face, body and background, the way you like them.")
-                    step(2, "MyTune learns your look", "From what you change, not from a preset.")
-                    step(3, "Every new photo gets it", "Automatically. You can still change anything on any photo.")
+                VStack(alignment: .leading, spacing: 0) {
+                    step(1, "photo.stack", "Edit \(photoCount) test photos", "Face, body and background, the way you like them.")
+                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 52).padding(.vertical, 14)
+                    step(2, "sparkles", "MyTune learns your look", "From what you change, not from a preset.")
+                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 52).padding(.vertical, 14)
+                    step(3, "wand.and.stars", "Every new photo gets it", "Automatically. You can still change anything on any photo.")
                 }
-                .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground).opacity(0.85), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .card(radius: Theme.Radius.l, padding: Theme.Space.xl)
                 .padding(.horizontal, 24)
                 .padding(.top, 28)
 
                 PhotosPicker(selection: $pickerItem, matching: .images) {
-                    HStack {
-                        if isLoading { ProgressView().tint(.white) }
+                    HStack(spacing: 10) {
+                        if isLoading { ProgressView().tint(Color(UIColor.systemBackground)) } else { Image(systemName: "photo.on.rectangle.angled") }
                         Text(isLoading ? "Loading…" : "Choose test photo \(finished.count + 1)")
                     }
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 17)
-                    .background(Theme.blush, in: Capsule())
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color(UIColor.systemBackground))
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(Theme.ink, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 12, y: 6)
                 }
                 .disabled(isLoading)
                 .padding(.horizontal, 24)
@@ -178,13 +185,43 @@ struct SetupView: View {
         .accessibilityLabel("\(finished.count) of \(photoCount) test photos done")
     }
 
-    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+    /// The test photos so far as cards: done ones with their edit, the next one waiting.
+    private var photoCards: some View {
+        HStack(spacing: 10) {
+            ForEach(0..<photoCount, id: \.self) { index in
+                ZStack {
+                    if index < finishedSessions.count, let image = finishedSessions[index].preview ?? Optional(finishedSessions[index].original) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "checkmark.circle.fill").font(.title3)
+                                    .foregroundStyle(.white, Theme.blush).padding(6)
+                            }
+                    } else {
+                        RoundedRectangle(cornerRadius: Theme.Radius.m, style: .continuous)
+                            .fill(index == finishedSessions.count ? Theme.soft : Theme.card)
+                            .overlay {
+                                VStack(spacing: 4) {
+                                    Image(systemName: index == finishedSessions.count ? "plus" : "photo").font(.title3.weight(.semibold))
+                                    Text("Photo \(index + 1)").font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(index == finishedSessions.count ? Theme.blush : Theme.muted.opacity(0.6))
+                            }
+                    }
+                }
+                .frame(width: 96, height: 124)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.m, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.m, style: .continuous)
+                    .strokeBorder(index == finishedSessions.count ? Theme.blush.opacity(0.5) : Theme.hairline,
+                                  style: StrokeStyle(lineWidth: 1.5, dash: index == finishedSessions.count ? [5, 4] : [])))
+                .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func step(_ number: Int, _ symbol: String, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            Text("\(number)")
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.blush)
-                .frame(width: 30, height: 30)
-                .background(Theme.soft, in: Circle())
+            IconTile(symbol: symbol, size: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).foregroundStyle(Theme.ink)
                 Text(detail).font(.subheadline).foregroundStyle(Theme.muted)

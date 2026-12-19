@@ -14,6 +14,7 @@ struct HomeView: View {
     @State private var askToRecover = false
     @State private var showStyle = false
     @State private var showPhotosGuide = false
+    @State private var demoBatch: [UIImage] = []
     @AppStorage("photosGuideCardHidden.v1") private var guideCardHidden = false
     /// The guide opens by itself once, the first time the start page shows a tune.
     @AppStorage("photosGuideShown.v1") private var guideShown = false
@@ -53,7 +54,7 @@ struct HomeView: View {
                 PhotoResultView(session: session)
             }
             .navigationDestination(item: $batch) { job in
-                BatchView(items: job.items, recipe: store.recipeForNewPhoto())
+                BatchView(items: job.items, recipe: store.recipeForNewPhoto(), demoPhotos: demoBatch)
             }
         }
         .task {
@@ -63,6 +64,21 @@ struct HomeView: View {
                let url = Bundle.main.url(forResource: "selftest-portrait.jpg", withExtension: nil),
                let image = UIImage(contentsOfFile: url.path) {
                 session = EditSession(image: image, recipe: store.recipeForNewPhoto(), isAutoEdit: true)
+                // `-demo-live`: as if it were a Live Photo (for the LIVE badge).
+                if ProcessInfo.processInfo.arguments.contains("-demo-live") { session?.live = LiveSource(photo: url, video: url, identifier: nil) }
+                return
+            }
+            // `-demo-screen style|guide|batch`: open that screen, for screenshots.
+            if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-demo-screen"), i + 1 < ProcessInfo.processInfo.arguments.count {
+                switch ProcessInfo.processInfo.arguments[i + 1] {
+                case "style": showStyle = true
+                case "guide": showPhotosGuide = true
+                case "batch":
+                    demoBatch = ["selftest-group.jpg", "selftest-portrait.jpg", "selftest-beach.jpg", "selftest-side.jpg"]
+                        .compactMap { Bundle.main.url(forResource: $0, withExtension: nil).flatMap { UIImage(contentsOfFile: $0.path) } }
+                    batch = BatchJob(items: [])
+                default: break
+                }
                 return
             }
             #endif
@@ -433,7 +449,7 @@ struct PhotoResultView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     // A clear, filled button: it must never look disabled when it isn't.
                     Button { save() } label: {
-                        Text(isSaving ? "Saving…" : "Save").font(.subheadline.weight(.semibold))
+                        Text(isSaving ? (liveProgress.map { "Live \(Int($0 * 100)) %" } ?? "Saving…") : "Save").font(.subheadline.weight(.semibold)).monospacedDigit()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.blush)
@@ -442,6 +458,12 @@ struct PhotoResultView: View {
                     .disabled(isSaving || isSharing || session.isAnalyzing)
                 }
             }
+            .alert("Save as a still photo?", isPresented: $askStill) {
+                Button("Save Still Photo") { saveStill() }
+                Button("Keep Editing", role: .cancel) {}
+            } message: {
+                Text("\(session.liveBlockers.joined(separator: ", ")) can't move with the Live Photo yet, so this one is saved as a still photo. Face, make-up and light work in Live.")
+            }
             .alert(savedMessage ?? "", isPresented: Binding(get: { savedMessage != nil },
                                                             set: { if !$0 { savedMessage = nil; offerToRemember() } })) {
                 Button("OK", role: .cancel) {}
@@ -449,8 +471,31 @@ struct PhotoResultView: View {
             .sheet(isPresented: Binding(get: { shareFile != nil }, set: { if !$0 { shareFile = nil; offerToRemember() } })) {
                 ShareSheet(items: shareFile.map { [$0] } ?? [])
             }
-            .alert("Remember this for your next photos?", isPresented: $askToRemember) {
-                Button("Just this photo", role: .cancel) { session.markLearned() }
+            .overlay(alignment: .bottom) {
+                if let toast { Toast(text: toast).padding(.bottom, 36) }
+            }
+            .overlay(alignment: .bottom) {
+                if askToRemember { rememberCard }
+            }
+            .animation(Theme.spring, value: askToRemember)
+    }
+
+    /// "Remember this for your next photos?" as a card at the bottom, not a system alert.
+    private var rememberCard: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            HStack(spacing: Theme.Space.m) {
+                IconTile(symbol: "sparkles", size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Remember this for next time?").font(Theme.Font.rowTitle).foregroundStyle(Theme.ink)
+                    Text(changesText).font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: Theme.Space.s) {
+                Button("Just this photo") {
+                    session.markLearned()
+                    askToRemember = false
+                }
+                .buttonStyle(SecondaryButtonStyle())
                 Button("Remember") {
                     if let profile = store.profile {
                         store.profile = session.learnedProfile(from: profile)
@@ -458,11 +503,15 @@ struct PhotoResultView: View {
                     }
                     session.markLearned()
                     Haptics.success()
+                    askToRemember = false
                 }
-                .keyboardShortcut(.defaultAction)
-            } message: {
-                Text(changesText)
+                .buttonStyle(PrimaryButtonStyle(tint: Theme.blush))
             }
+        }
+        .card(radius: Theme.Radius.xl, padding: Theme.Space.xl)
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.bottom, Theme.Space.s)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     /// "You changed: Waist −30 → −50, Brightness +20 → +40."
@@ -496,15 +545,57 @@ struct PhotoResultView: View {
         }
     }
 
+    @State private var toast: String?
+
+    /// "Saved" as a short toast with a haptic; then, if the edits changed MyTune's, the remember card.
+    private func showToast(_ text: String) {
+        Haptics.success()
+        withAnimation(Theme.spring) { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation(Theme.spring) { toast = nil }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            offerToRemember()
+        }
+    }
+
+    @State private var askStill = false
+    @State private var liveProgress: Double?
+
     private func save() {
+        // A Live Photo with edits that can't move with its movie yet: ask before saving it as a still.
+        if session.live != nil, session.keepLive, !session.liveBlockers.isEmpty { askStill = true; return }
+        if session.live != nil, session.keepLive { saveLive(); return }
+        saveStill()
+    }
+
+    private func saveLive() {
+        isSaving = true
+        liveProgress = 0
+        Task {
+            if let made = await session.exportLive(progress: { liveProgress = $0 }) {
+                let result = await LiveExport.save(photo: made.photo, video: made.video)
+                if case .saved = result { showToast("Saved to Photos as a Live Photo"); savedUnchanged = true }
+                else { savedMessage = PhotoExport.message(for: result) }
+                try? FileManager.default.removeItem(at: made.photo)
+                try? FileManager.default.removeItem(at: made.video)
+            } else {
+                savedMessage = "Sorry, the Live Photo couldn't be made. You can save it as a still photo: tap LIVE to switch."
+            }
+            liveProgress = nil
+            isSaving = false
+        }
+    }
+
+    private func saveStill() {
         isSaving = true
         Task {
             // The real result: permission asked, the file written with its date, place and HDR,
             // and only "Saved" when Photos really has it.
             if let file = await session.exportFile() {
                 let result = await PhotoExport.saveToPhotos([file])
-                savedMessage = PhotoExport.message(for: result)
-                if case .saved = result { Haptics.success(); savedUnchanged = true }
+                if case .saved = result { showToast("Saved to Photos"); savedUnchanged = true }
+                else { savedMessage = PhotoExport.message(for: result) }
                 try? FileManager.default.removeItem(at: file)
             } else {
                 savedMessage = "Sorry, the photo couldn't be prepared. Please try again."

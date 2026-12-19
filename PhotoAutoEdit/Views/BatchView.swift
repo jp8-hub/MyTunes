@@ -11,6 +11,8 @@ import Vision
 struct BatchView: View {
     let items: [PhotosPickerItem]
     let recipe: EditRecipe
+    /// Simulator screenshots only: photos given directly instead of picked.
+    var demoPhotos: [UIImage] = []
     @EnvironmentObject private var store: ProfileStore
     @Environment(\.dismiss) private var dismiss
 
@@ -143,9 +145,14 @@ struct BatchView: View {
 
     private func progressHeader(_ text: String, total: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(text).font(.headline)
+            HStack {
+                Text(text).font(Theme.Font.sectionTitle).foregroundStyle(Theme.ink)
+                Spacer()
+                Text("\(min(progress, total)) of \(total)").font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.muted)
+            }
             ProgressView(value: Double(progress), total: Double(max(total, 1)))
                 .tint(Theme.blush)
+                .animation(Theme.spring, value: progress)
         }
     }
 
@@ -155,18 +162,17 @@ struct BatchView: View {
 
     private var choosePeople: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Who should MyTune edit?").font(.title3.bold())
+            Text("Who should MyTune edit?").font(Theme.Font.title).foregroundStyle(Theme.ink)
             if let me, !me.isSure {
                 // Not sure: ask, never guess.
                 HStack(spacing: 12) {
                     Image(uiImage: me.face).resizable().scaledToFill().frame(width: 44, height: 44).clipShape(Circle())
                     Text("Is this you?").font(.subheadline.weight(.semibold))
                     Spacer()
-                    Button("Yes") { confirmMe(me.id) }.buttonStyle(.borderedProminent).tint(Theme.blush)
-                    Button("No") { rejectMe(me.id) }.buttonStyle(.bordered)
+                    Button("Yes") { confirmMe(me.id) }.buttonStyle(.borderedProminent).tint(Theme.ink).buttonBorderShape(.capsule)
+                    Button("No") { rejectMe(me.id) }.buttonStyle(.bordered).tint(Theme.ink).buttonBorderShape(.capsule)
                 }
-                .padding(12)
-                .background(Theme.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .card(radius: Theme.Radius.m, padding: Theme.Space.m)
             }
             Text(me?.isSure == true
                  ? "\(myName == "You" ? "You're" : myName + " is") already picked. Tap a friend to edit them too, in every photo they're in."
@@ -311,7 +317,7 @@ struct BatchView: View {
     // MARK: Results
 
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 6)], spacing: 6) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
             ForEach(photos) { photo in
                 let _ = version
                 let shown = comparing == photo.id ? photo.originalThumbnail : photo.thumbnail
@@ -321,14 +327,16 @@ struct BatchView: View {
                         if let shown {
                             thumbnail(shown, marker: phase == .done && comparing != photo.id ? marker : nil, size: geo.size.width)
                         } else if phase == .done {
-                            Color.secondary.opacity(0.15).overlay { Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary) }
+                            Theme.soft.overlay { Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.blush) }
                         } else {
-                            Color.secondary.opacity(0.15).overlay { ProgressView() }
+                            Theme.hairline.opacity(0.5).overlay { ProgressView().tint(Theme.blush) }
                         }
                     }
                 }
-                .frame(height: 130)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .frame(height: 140)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.m, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.m, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
                 .overlay(alignment: .topLeading) {
                     if comparing == photo.id {
                         Text("Original").font(.caption2.bold()).padding(4)
@@ -352,8 +360,13 @@ struct BatchView: View {
 
     private var results: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("\(files.count) photo\(files.count == 1 ? "" : "s") edited with MyTune", systemImage: "checkmark.circle.fill")
-                .font(.headline).foregroundStyle(Theme.blush)
+            HStack(spacing: Theme.Space.m) {
+                IconTile(symbol: "checkmark", size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(files.count) photo\(files.count == 1 ? "" : "s") tuned").font(Theme.Font.title).foregroundStyle(Theme.ink)
+                    Text("Edited with your MyTune").font(.footnote).foregroundStyle(Theme.muted)
+                }
+            }
             Text(meID != nil ? "The ring shows where MyTune found \(myName == "You" ? "you" : myName). Hold a photo to see the original. Tap it to fine-tune."
                              : "Hold a photo to see the original. Tap it to fine-tune.")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -365,11 +378,12 @@ struct BatchView: View {
                 Button { saveAll() } label: {
                     Label(isSaving ? "Saving…" : "Save all to Photos", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(Theme.blush).controlSize(.large).disabled(isSaving)
+                .buttonStyle(PrimaryButtonStyle()).disabled(isSaving)
+                .padding(.top, Theme.Space.s)
                 Button { shareFiles = files } label: {
                     Label("Share all", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered).controlSize(.large)
+                .buttonStyle(SecondaryButtonStyle())
             }
         }
     }
@@ -383,10 +397,11 @@ struct BatchView: View {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var all: [FaceMatch.Face] = []
         var extras: [(photo: Photo, centre: CGPoint, faceCentre: CGPoint, size: CGFloat, crop: UIImage?)] = []
-        for (index, item) in items.enumerated() {
+        for index in 0..<max(items.count, demoPhotos.count) {
             if cancelled { return }
             let photo = Photo()
-            if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+            let loaded = index < items.count ? try? await items[index].loadTransferable(type: Data.self) : demoPhotos[index].jpegData(compressionQuality: 0.9)
+            if let data = loaded, let image = UIImage(data: data) {
                 photo.origin = PhotoOrigin(data: data)
                 let upright = image.resized(maxSide: 4096)
                 let url = folder.appendingPathComponent(String(format: "original-%02d.jpg", index + 1))

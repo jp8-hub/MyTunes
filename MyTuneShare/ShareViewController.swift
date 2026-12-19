@@ -77,9 +77,40 @@ final class ShareViewController: UIViewController {
             defer { try? FileManager.default.removeItem(at: folder) }
             let mine = SharedStore.myFaces, notMine = SharedStore.notMyFaces
             var files: [URL] = []
+            var lives: [(photo: URL, video: URL)] = []
             for (index, provider) in providers.prefix(total).enumerated() {
                 if Task.isCancelled { return }
                 status.text = total == 1 ? "Applying your tune…" : "Applying your tune… \(index + 1) of \(total)"
+                // A Live Photo stays live: face, make-up and light on the photo and on every movie frame.
+                if let live = await Self.copyLive(provider, into: folder, name: "live-\(index)") {
+                    let out = folder.appendingPathComponent("MyTune-\(index + 1).jpg")
+                    let movie = folder.appendingPathComponent("MyTune-\(index + 1).mov")
+                    let liveRecipe = LiveTune.liveRecipe(recipe).recipe
+                    let still = await Task.detached(priority: .userInitiated) {
+                        autoreleasepool { () -> OneStep.Result? in
+                            guard let result = OneStep.edit(live.photo, recipe: liveRecipe, mine: mine, notMine: notMine,
+                                                            editMainPerson: false, maxSide: 3024),
+                                  OneStep.writeJPEG(result.image, like: live.photo, to: out) else { return nil }
+                            return result
+                        }
+                    }.value
+                    if let still {
+                        preview.image = UIImage(cgImage: still.image); preview.isHidden = false
+                        let label = status.text ?? ""
+                        do {
+                            try await LiveExport.renderMovie(live.video, keyAnalysis: still.analysis, keyImage: CIImage(cgImage: still.preview),
+                                                             recipe: still.recipe, to: movie, progress: { p in
+                                Task { @MainActor in self.status.text = "\(label) Live \(Int(p * 100)) %" } })
+                            if let id = live.identifier { _ = LiveExport.stamp(id, into: out) }
+                            lives.append((out, movie))
+                        } catch {
+                            // The movie couldn't be made: the tuned photo is saved as a still.
+                            files.append(out)
+                        }
+                    }
+                    try? FileManager.default.removeItem(at: live.photo); try? FileManager.default.removeItem(at: live.video)
+                    continue
+                }
                 guard let original = await Self.copy(provider, into: folder, name: "in-\(index)") else { continue }
                 let out = folder.appendingPathComponent("MyTune-\(index + 1).jpg")
                 let thumb: UIImage? = await Task.detached(priority: .userInitiated) {
@@ -100,12 +131,17 @@ final class ShareViewController: UIViewController {
             }
             if Task.isCancelled { return }
             spinner.stopAnimating()
-            guard !files.isEmpty else {
+            guard !files.isEmpty || !lives.isEmpty else {
                 status.text = "Sorry, these photos couldn't be opened."
                 closeButton.configuration?.title = "OK"
                 return
             }
-            let result = await PhotoExport.saveToPhotos(files)
+            var result = files.isEmpty ? PhotoExport.SaveResult.saved(0) : await PhotoExport.saveToPhotos(files)
+            for live in lives {
+                guard case .saved(let n) = result else { break }
+                let one = await LiveExport.save(photo: live.photo, video: live.video)
+                result = one == .saved(1) ? .saved(n + 1) : one
+            }
             status.text = PhotoExport.message(for: result)
             if case .saved = result {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -117,6 +153,27 @@ final class ShareViewController: UIViewController {
             }
         }
     }
+
+    /// A shared Live Photo's photo and movie, as files of our own.
+    private static func copyLive(_ provider: NSItemProvider, into folder: URL, name: String) async -> LiveFiles? {
+        guard provider.canLoadObject(ofClass: PHLivePhoto.self) else { return nil }
+        let live: PHLivePhoto? = await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: PHLivePhoto.self) { object, _ in continuation.resume(returning: object as? PHLivePhoto) }
+        }
+        guard let live else { return nil }
+        let resources = PHAssetResource.assetResources(for: live)
+        guard let photoRes = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
+              let videoRes = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else { return nil }
+        let ext = (photoRes.originalFilename as NSString).pathExtension
+        let photo = folder.appendingPathComponent(name + "." + (ext.isEmpty ? "heic" : ext)), video = folder.appendingPathComponent(name + ".mov")
+        do {
+            try await PHAssetResourceManager.default().writeData(for: photoRes, toFile: photo, options: nil)
+            try await PHAssetResourceManager.default().writeData(for: videoRes, toFile: video, options: nil)
+        } catch { return nil }
+        return LiveFiles(photo: photo, video: video, identifier: await LiveExport.contentIdentifier(of: video))
+    }
+
+    private struct LiveFiles { var photo: URL; var video: URL; var identifier: String? }
 
     /// The shared photo as a file of our own (its date and place kept).
     private static func copy(_ provider: NSItemProvider, into folder: URL, name: String) async -> URL? {

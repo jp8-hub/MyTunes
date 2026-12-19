@@ -116,8 +116,12 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
     private var currentRecipe: EditRecipe? {
         guard var r = recipe else { return nil }
         for group in EditGroup.allCases where groups[group] == false { r.setTune(group, on: false); r.setGroup(group, enabled: false) }
+        // A Live Photo: only what can follow the face through the movie (the photo stays live).
+        if isLive { r = LiveTune.liveRecipe(r).recipe }
         return r
     }
+
+    private var isLive: Bool { input?.mediaSubtypes.contains(.photoLive) == true }
 
     private func render() {
         guard let url = input?.fullSizeImageURL, let recipe = currentRecipe else { return }
@@ -132,7 +136,10 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
             spinner.stopAnimating()
             guard let result else { status.text = "This photo couldn't be opened."; return }
             imageView.image = UIImage(cgImage: result.image)
-            if result.recognized {
+            if isLive && groups[.body] != false && self.recipe?.isGroupEnabled(.body) == true {
+                status.text = result.recognized ? "Live Photo: your face, make-up and light are tuned. Body edits work on still photos."
+                    : "Live Photo: light and colour are tuned. Body edits work on still photos."
+            } else if result.recognized {
                 status.text = "Your tune, on you."
             } else if !result.hasPeople {
                 status.text = "Your tune: light and colour."
@@ -152,6 +159,20 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
         output.adjustmentData = PHAdjustmentData(formatIdentifier: Self.format, formatVersion: "1",
                                                  data: (try? JSONEncoder().encode(saved)) ?? Data())
         let mine = SharedStore.myFaces, notMine = SharedStore.notMyFaces, main = editMainPerson
+        if isLive {
+            // A Live Photo stays live: face, make-up and light on the photo and every movie frame.
+            let liveRecipe = LiveTune.liveRecipe(recipe).recipe
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let still = autoreleasepool(invoking: { OneStep.edit(url, recipe: liveRecipe, mine: mine, notMine: notMine, editMainPerson: main) }) else {
+                    completionHandler(nil); return
+                }
+                LiveExport.saveEdited(input, still: still, recipe: still.recipe, to: output) { ok in
+                    if ok { SharedStore.countExtensionUse() }
+                    completionHandler(ok ? output : nil)
+                }
+            }
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let ok = autoreleasepool { () -> Bool in
                 guard let result = OneStep.edit(url, recipe: recipe, mine: mine, notMine: notMine, editMainPerson: main) else { return false }

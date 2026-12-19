@@ -15,6 +15,10 @@ enum OneStep {
         var recognized: Bool
         /// There is someone in the photo at all.
         var hasPeople: Bool
+        /// What was found (for the people who are edited), on `preview`.
+        var analysis: PhotoAnalysis
+        /// The unedited photo, small (at most 1600 px).
+        var preview: CGImage
     }
 
     /// The photo, upright, at most `maxSide` pixels long.
@@ -69,7 +73,7 @@ enum OneStep {
             let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
             guard let out = PhotoEditor.context.createCGImage(edited, from: full.extent, format: .RGBA8,
                                                               colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
-            return Result(image: out, recipe: tuned, recognized: me != nil, hasPeople: hasPeople)
+            return Result(image: out, recipe: tuned, recognized: me != nil, hasPeople: hasPeople, analysis: analysis, preview: preview)
         }
     }
 

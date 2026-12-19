@@ -309,6 +309,7 @@ struct EditorView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(12)
                     .allowsHitTesting(false)
+
                 if let tool = brushTool, !isCropping {
                     Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
                          : "Paint where the skin should be smoother · two fingers zoom")
@@ -369,12 +370,17 @@ struct EditorView: View {
             .gesture(isCropping ? cropGesture(fitted: fitted, imageSize: full.size) : nil)
         }
         .overlay(alignment: .bottomLeading) {
-            if brushTool == nil && !isCropping && !toolsHidden {
-                Text(zoom > 1 ? "Double-tap to zoom out" : "Hold to compare · pinch to zoom")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(8)
-                    .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 6) {
+                if session.live != nil && !isCropping && brushTool == nil {
+                    LiveBadge(session: session).padding(.leading, 10)
+                }
+                if brushTool == nil && !isCropping && !toolsHidden {
+                    Text(zoom > 1 ? "Double-tap to zoom out" : "Hold to compare · pinch to zoom")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(.horizontal, 8).padding(.bottom, 8)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .overlay(alignment: .bottomTrailing) { undoButtons }
