@@ -547,13 +547,28 @@ struct BatchFineTuneView: View {
     let finish: (CGImage?) async -> Void
     @State private var isRendering = false
     @State private var askToRemember = false
+    @State private var confirmLeave = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         EditorView(session: session)
             .navigationTitle("Fine-tune")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(isRendering)
+            // No swipe-back: a stray swipe must never throw the fine-tuning away.
+            .navigationBarBackButtonHidden(true)
+            .alert("Discard this fine-tuning?", isPresented: $confirmLeave) {
+                Button("Keep editing", role: .cancel) {}
+                Button("Discard changes", role: .destructive) { dismiss() }
+            } message: {
+                Text("The photo stays in your batch as it was before.")
+            }
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { if session.canUndo { confirmLeave = true } else { dismiss() } } label: {
+                        Label("Back", systemImage: "chevron.backward")
+                    }
+                    .disabled(isRendering)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isRendering ? "Saving…" : "Done") {
                         if store.profile != nil && !session.changesFromMyTune.isEmpty { askToRemember = true } else { done() }

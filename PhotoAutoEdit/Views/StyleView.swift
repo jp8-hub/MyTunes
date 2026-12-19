@@ -5,6 +5,7 @@ import SwiftUI
 struct StyleView: View {
     @EnvironmentObject private var store: ProfileStore
     @State private var confirmRedo = false
+    @State private var showPhotosGuide = false
 
     var body: some View {
         Form {
@@ -51,6 +52,13 @@ struct StyleView: View {
                 Text("Edit 3 new test photos and MyTune learns your style again.")
             }
             Section {
+                Button { showPhotosGuide = true } label: {
+                    Label("Use MyTune in Photos", systemImage: "photo.stack")
+                }
+            } footer: {
+                Text("Tune any photo right from the Photos app, with Share or Edit.")
+            }
+            Section {
                 HStack(spacing: 14) {
                     Image("AboutIcon")
                         .resizable()
@@ -74,6 +82,7 @@ struct StyleView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.paper)
         .navigationTitle(store.styleTitle)
+        .sheet(isPresented: $showPhotosGuide) { PhotosGuideView() }
         .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
             Button("Redo setup") { store.startRedo() }
         } message: {

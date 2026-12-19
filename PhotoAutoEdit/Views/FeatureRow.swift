@@ -4,6 +4,7 @@ import UIKit
 /// One edit: an on/off switch plus a slider that shows its exact value, such as "-20".
 struct FeatureRow: View {
     let feature: EditFeature
+    var compact = false
     @Binding var setting: FeatureSetting
 
     var body: some View {
@@ -16,9 +17,9 @@ struct FeatureRow: View {
 
     /// A slider with its exact number. 0 = unchanged.
     private var slider: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: compact ? 0 : 4) {
             HStack {
-                Text(feature.title)
+                Text(feature.title).font(compact ? .subheadline : .body)
                 Spacer()
                 if setting.amount != 0 {
                     Button("Reset") { reset() }
@@ -36,7 +37,7 @@ struct FeatureRow: View {
                 // Double-tap the slider to put it back to 0.
                 .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
                 .accessibilityAction(named: "Reset to 0") { reset() }
-            if let ends = feature.endLabels {
+            if let ends = feature.endLabels, !compact || setting.amount != 0 {
                 HStack {
                     Text(ends.minus)
                     Spacer()

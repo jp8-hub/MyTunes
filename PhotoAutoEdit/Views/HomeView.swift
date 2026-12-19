@@ -13,6 +13,10 @@ struct HomeView: View {
     @State private var recovered: (image: UIImage, state: Autosave.State)?
     @State private var askToRecover = false
     @State private var showStyle = false
+    @State private var showPhotosGuide = false
+    @AppStorage("photosGuideCardHidden.v1") private var guideCardHidden = false
+    /// The guide opens by itself once, the first time the start page shows a tune.
+    @AppStorage("photosGuideShown.v1") private var guideShown = false
 
     /// Several photos to edit at once.
     struct BatchJob: Hashable {
@@ -30,6 +34,10 @@ struct HomeView: View {
                                  updated: store.tuneUpdated, openStyle: { showStyle = true })
                     }
                     actions
+                    if !guideCardHidden {
+                        PhotosGuideCard(open: { showPhotosGuide = true },
+                                        close: { withAnimation { guideCardHidden = true } })
+                    }
                     styleRow
                 }
                 .padding(.horizontal, 20)
@@ -38,6 +46,7 @@ struct HomeView: View {
             }
             .background(Theme.paper.ignoresSafeArea())
             .navigationDestination(isPresented: $showStyle) { StyleView() }
+            .sheet(isPresented: $showPhotosGuide) { PhotosGuideView() }
             .navigationTitle("MyTune")
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $session) { session in
@@ -48,6 +57,21 @@ struct HomeView: View {
             }
         }
         .task {
+            #if DEBUG && targetEnvironment(simulator)
+            // `-demo-editor` (simulator only): open a bundled test photo, to look at the editor.
+            if ProcessInfo.processInfo.arguments.contains("-demo-editor"),
+               let url = Bundle.main.url(forResource: "selftest-portrait.jpg", withExtension: nil),
+               let image = UIImage(contentsOfFile: url.path) {
+                session = EditSession(image: image, recipe: store.recipeForNewPhoto(), isAutoEdit: true)
+                return
+            }
+            #endif
+            // Once, right after setup: how to use MyTune from the Photos app.
+            if store.profile != nil, !guideShown, !SelfTest.isRequested, !ProcessInfo.processInfo.arguments.contains("-demo-editor") {
+                guideShown = true
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                if session == nil && Autosave.load() == nil { showPhotosGuide = true }
+            }
             // The app stopped while a photo was open: offer to carry on with it.
             guard session == nil, recovered == nil, let found = Autosave.load() else { return }
             recovered = found
@@ -370,12 +394,35 @@ struct PhotoResultView: View {
     @State private var savedMessage: String?
     @State private var shareFile: URL?
     @State private var askToRemember = false
+    /// Saved to Photos, and nothing changed since: leaving loses nothing.
+    @State private var savedUnchanged = false
+    @State private var confirmLeave = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         EditorView(session: session)
             .navigationTitle("Your photo")
             .navigationBarTitleDisplayMode(.inline)
+            // No swipe-back: a stray swipe must never throw the photo away. Back asks first.
+            .navigationBarBackButtonHidden(true)
+            .onChange(of: session.recipe) { _, _ in savedUnchanged = false }
+            .onChange(of: session.strokes.count) { _, _ in savedUnchanged = false }
+            .onChange(of: session.smoothStrokes.count) { _, _ in savedUnchanged = false }
+            .alert("Discard your changes?", isPresented: $confirmLeave) {
+                Button("Keep editing", role: .cancel) {}
+                Button("Discard changes", role: .destructive) { dismiss() }
+            } message: {
+                Text("This photo isn't saved to Photos yet.")
+            }
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        if savedUnchanged { dismiss() } else { confirmLeave = true }
+                    } label: {
+                        Label("Back", systemImage: "chevron.backward")
+                    }
+                    .disabled(isSaving)
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { share() } label: {
                         if isSharing { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
@@ -457,7 +504,7 @@ struct PhotoResultView: View {
             if let file = await session.exportFile() {
                 let result = await PhotoExport.saveToPhotos([file])
                 savedMessage = PhotoExport.message(for: result)
-                if case .saved = result { Haptics.success() }
+                if case .saved = result { Haptics.success(); savedUnchanged = true }
                 try? FileManager.default.removeItem(at: file)
             } else {
                 savedMessage = "Sorry, the photo couldn't be prepared. Please try again."

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		AE00000000000000000000B2 /* MyTuneEdit.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AE00000000000000000000B1 /* MyTuneEdit.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AE00000000000000000000C2 /* MyTuneShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AE00000000000000000000C1 /* MyTuneShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -17,6 +18,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = AE00000000000000000000B4;
 			remoteInfo = MyTuneEdit;
+		};
+		AE00000000000000000000C3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AE0000000000000000000009 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AE00000000000000000000C4;
+			remoteInfo = MyTuneShare;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -28,6 +36,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				AE00000000000000000000B2 /* MyTuneEdit.appex in Embed Foundation Extensions */,
+				AE00000000000000000000C2 /* MyTuneShare.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -37,6 +46,7 @@
 /* Begin PBXFileReference section */
 		AE0000000000000000000001 /* PhotoAutoEdit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhotoAutoEdit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AE00000000000000000000B1 /* MyTuneEdit.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTuneEdit.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AE00000000000000000000C1 /* MyTuneShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTuneShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -69,10 +79,46 @@
 				Views/FeatureRow.swift,
 				Views/HomeView.swift,
 				Views/PhotoTouchView.swift,
+				Views/PhotosGuideView.swift,
 				Views/SetupView.swift,
 				Views/StyleView.swift,
 			);
 			target = AE00000000000000000000B4 /* MyTuneEdit */;
+		};
+		AE00000000000000000000C6 /* Exceptions for "PhotoAutoEdit" folder in "MyTuneShare" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				AI/LaMa.mlpackage,
+				Assets.xcassets,
+				Models/Autosave.swift,
+				Models/EditSession.swift,
+				Models/Habits.swift,
+				Models/MyTuneSummary.swift,
+				Models/ProfileStore.swift,
+				PhotoAutoEditApp.swift,
+				"SelfTest/selftest-beach.jpg",
+				"SelfTest/selftest-group-iphone.heic",
+				"SelfTest/selftest-group.jpg",
+				"SelfTest/selftest-portrait.jpg",
+				"SelfTest/selftest-side-iphone.heic",
+				"SelfTest/selftest-side.jpg",
+				"SelfTest/selftest-sit-bench.jpg",
+				"SelfTest/selftest-sit-crossed.jpg",
+				"SelfTest/selftest-sit-floor.jpg",
+				"SelfTest/selftest-sit-floor2.jpg",
+				"SelfTest/selftest-sit-perch.jpg",
+				SelfTest/SelfTest.swift,
+				Theme.swift,
+				Views/BatchView.swift,
+				Views/EditorView.swift,
+				Views/FeatureRow.swift,
+				Views/HomeView.swift,
+				Views/PhotoTouchView.swift,
+				Views/PhotosGuideView.swift,
+				Views/SetupView.swift,
+				Views/StyleView.swift,
+			);
+			target = AE00000000000000000000C4 /* MyTuneShare */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -81,6 +127,7 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				AE00000000000000000000B6 /* Exceptions for "PhotoAutoEdit" folder in "MyTuneEdit" target */,
+				AE00000000000000000000C6 /* Exceptions for "PhotoAutoEdit" folder in "MyTuneShare" target */,
 			);
 			path = PhotoAutoEdit;
 			sourceTree = "<group>";
@@ -88,6 +135,11 @@
 		AE00000000000000000000B7 /* MyTuneEdit */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = MyTuneEdit;
+			sourceTree = "<group>";
+		};
+		AE00000000000000000000C7 /* MyTuneShare */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MyTuneShare;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -107,6 +159,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AE00000000000000000000C8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -115,6 +174,7 @@
 			children = (
 				AE0000000000000000000002 /* PhotoAutoEdit */,
 				AE00000000000000000000B7 /* MyTuneEdit */,
+				AE00000000000000000000C7 /* MyTuneShare */,
 				AE0000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -124,6 +184,7 @@
 			children = (
 				AE0000000000000000000001 /* PhotoAutoEdit.app */,
 				AE00000000000000000000B1 /* MyTuneEdit.appex */,
+				AE00000000000000000000C1 /* MyTuneShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -145,6 +206,7 @@
 			);
 			dependencies = (
 				AE00000000000000000000B9 /* PBXTargetDependency */,
+				AE00000000000000000000C9 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AE0000000000000000000002 /* PhotoAutoEdit */,
@@ -179,6 +241,29 @@
 			productReference = AE00000000000000000000B1 /* MyTuneEdit.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		AE00000000000000000000C4 /* MyTuneShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AE00000000000000000000CA /* Build configuration list for PBXNativeTarget "MyTuneShare" */;
+			buildPhases = (
+				AE00000000000000000000CB /* Sources */,
+				AE00000000000000000000C8 /* Frameworks */,
+				AE00000000000000000000CC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AE0000000000000000000002 /* PhotoAutoEdit */,
+				AE00000000000000000000C7 /* MyTuneShare */,
+			);
+			name = MyTuneShare;
+			packageProductDependencies = (
+			);
+			productName = MyTuneShare;
+			productReference = AE00000000000000000000C1 /* MyTuneShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -193,6 +278,9 @@
 						CreatedOnToolsVersion = 16.0;
 					};
 					AE00000000000000000000B4 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					AE00000000000000000000C4 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -213,6 +301,7 @@
 			targets = (
 				AE0000000000000000000006 /* PhotoAutoEdit */,
 				AE00000000000000000000B4 /* MyTuneEdit */,
+				AE00000000000000000000C4 /* MyTuneShare */,
 			);
 		};
 /* End PBXProject section */
@@ -226,6 +315,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		AE00000000000000000000BC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AE00000000000000000000CC /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -273,6 +369,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AE00000000000000000000CB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -280,6 +383,11 @@
 			isa = PBXTargetDependency;
 			target = AE00000000000000000000B4 /* MyTuneEdit */;
 			targetProxy = AE00000000000000000000B3 /* PBXContainerItemProxy */;
+		};
+		AE00000000000000000000C9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AE00000000000000000000C4 /* MyTuneShare */;
+			targetProxy = AE00000000000000000000C3 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -453,6 +561,10 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"-framework",
+					PhotosUI,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.photoautoedit.ios.edit;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -477,7 +589,59 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"-framework",
+					PhotosUI,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.photoautoedit.ios.edit;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PHOTOS_EXTENSION $(inherited)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		AE00000000000000000000CD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/MyTuneShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/MyTuneShare-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = MyTune;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.photoautoedit.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PHOTOS_EXTENSION $(inherited)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AE00000000000000000000CE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/MyTuneShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/MyTuneShare-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = MyTune;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.photoautoedit.ios.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PHOTOS_EXTENSION $(inherited)";
@@ -512,6 +676,15 @@
 			buildConfigurations = (
 				AE00000000000000000000BD /* Debug */,
 				AE00000000000000000000BE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AE00000000000000000000CA /* Build configuration list for PBXNativeTarget "MyTuneShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AE00000000000000000000CD /* Debug */,
+				AE00000000000000000000CE /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -78,47 +78,79 @@ struct EditorView: View {
     @State private var zoomAtStart: CGFloat = 1
     @State private var pan: CGSize = .zero
     @State private var panAtStart: CGSize = .zero
-    /// The one tool shown under the strip (a feature's raw value, or "brush" / "erase"), per area.
-    @State private var chosenTool: [EditorTab: String] = [:]
+
+    /// How far the tool list is pulled up: 0 small (most photo), 1 medium, 2 large (most tools).
+    @State private var panelLevel = 1
+    @State private var panelDrag: CGFloat = 0
+    private static let panelFractions: [CGFloat] = [0.30, 0.46, 0.68]
+
+    private func panelHeight(_ total: CGFloat) -> CGFloat {
+        let base = total * Self.panelFractions[panelLevel]
+        return min(max(base - panelDrag, total * 0.2), total * 0.82)
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            photo
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
-                .clipped()
-                .overlay(alignment: .bottom) { if toolsHidden { showToolsButton } }
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                photo
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+                    .clipped()
+                    .overlay(alignment: .bottom) { if toolsHidden { showToolsButton } }
 
-            if !toolsHidden {
-                VStack(spacing: 0) {
-                    toolsHandle
-                    if session.peopleThumbnails.count > 1, tab == .face || tab == .body {
-                        personPicker
-                    }
-                    Picker("Area", selection: $tab) {
-                        ForEach(EditorTab.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .tint(Theme.blush)
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
+                if !toolsHidden {
+                    VStack(spacing: 0) {
+                        toolsHandle(total: geo.size.height)
+                        if session.peopleThumbnails.count > 1, tab == .face || tab == .body {
+                            personPicker
+                        }
+                        Picker("Area", selection: $tab) {
+                            ForEach(EditorTab.allCases) { area in
+                                if area == .crop {
+                                    Image(systemName: "crop").accessibilityLabel("Crop").tag(area)
+                                } else {
+                                    Text(area.title).tag(area)
+                                }
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .tint(Theme.blush)
+                        .padding(.horizontal)
+                        .padding(.bottom, 10)
 
-                    if let group = tab.group {
-                        compactControls(for: group)
-                    } else {
-                        ScrollView { cropControls.padding(.horizontal) }
-                            .frame(height: 170)
+                        ScrollView {
+                            Group {
+                                if let group = tab.group {
+                                    toolList(for: group)
+                                } else {
+                                    cropControls
+                                }
+                            }
+                            .padding(.horizontal)
+                            .padding(.bottom, 20)
+                        }
+                        .scrollDismissesKeyboard(.immediately)
                     }
+                    .frame(height: panelHeight(geo.size.height))
+                    .background(
+                        UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous)
+                            .fill(Theme.paper)
+                            .shadow(color: .black.opacity(0.12), radius: 10, y: -2)
+                            .ignoresSafeArea(edges: .bottom))
+                    .transition(.move(edge: .bottom))
                 }
-                .background(Theme.paper)
-                .transition(.move(edge: .bottom))
             }
         }
         .background(toolsHidden ? Color.black : Theme.paper)
         .animation(.spring(response: 0.35, dampingFraction: 0.88), value: toolsHidden)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: panelLevel)
         .onChange(of: tab) { _, newTab in
             if newTab == .crop { resetZoom() }
             if brushTool == .erase && newTab != .background || brushTool == .smooth && newTab != .face { brushTool = nil }
+        }
+        .onChange(of: brushTool) { _, tool in
+            // Painting needs the photo: make room for it.
+            if tool != nil && panelLevel > 0 { panelLevel = 0 }
         }
     }
 
@@ -160,24 +192,40 @@ struct EditorView: View {
 
     // MARK: Hiding the tools, zoom
 
-    /// A grab handle: tap it or swipe it down to see only the photo.
-    private var toolsHandle: some View {
-        VStack(spacing: 4) {
+    /// A grab handle: pull it up for more tools, down for more photo (all the way down: only the photo).
+    private func toolsHandle(total: CGFloat) -> some View {
+        VStack(spacing: 0) {
             Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 40, height: 5)
-            Image(systemName: "chevron.compact.down").font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
         .contentShape(Rectangle())
-        .onTapGesture { toolsHidden = true }
-        .gesture(DragGesture(minimumDistance: 10).onEnded { value in
-            if value.translation.height > 30 { toolsHidden = true }
-        })
+        .onTapGesture { panelLevel = panelLevel == 2 ? 0 : panelLevel + 1 }
+        .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { value in panelDrag = value.translation.height }
+            .onEnded { value in
+                let current = total * Self.panelFractions[panelLevel] - value.translation.height
+                    - value.predictedEndTranslation.height * 0.15
+                if current < total * 0.2 {
+                    toolsHidden = true
+                    panelLevel = 0
+                } else {
+                    panelLevel = Self.panelFractions.indices.min { abs(total * Self.panelFractions[$0] - current) < abs(total * Self.panelFractions[$1] - current) } ?? 1
+                }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { panelDrag = 0 }
+            })
         .accessibilityElement()
-        .accessibilityLabel("Hide tools")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { toolsHidden = true }
+        .accessibilityLabel("Tools size")
+        .accessibilityValue(["small", "medium", "large"][panelLevel])
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: panelLevel = min(2, panelLevel + 1)
+            case .decrement: panelLevel = max(0, panelLevel - 1)
+            @unknown default: break
+            }
+        }
+        .accessibilityAction(named: "Hide tools") { toolsHidden = true }
     }
 
     private var showToolsButton: some View {
@@ -549,132 +597,51 @@ struct EditorView: View {
 
     // MARK: Controls
 
-    // MARK: Compact tools: one strip of tools, one tool open below it, so the photo gets the room.
 
-    private struct ToolChip: Identifiable { let id: String; let title: String; let changed: Bool }
-
-    private func chips(for group: EditGroup) -> [ToolChip] {
-        var list = group.features.filter { session.available.contains($0) }.map {
-            ToolChip(id: $0.rawValue, title: $0.title, changed: session.recipe.amount($0) != 0 && session.recipe[$0].enabled)
-        }
-        if group == .face { list.append(ToolChip(id: "brush", title: "Smooth brush", changed: !session.smoothStrokes.isEmpty)) }
-        if group == .background { list.append(ToolChip(id: "erase", title: "Erase brush", changed: !session.strokes.isEmpty)) }
-        return list
-    }
-
-    private func compactControls(for group: EditGroup) -> some View {
-        let list = chips(for: group)
-        let current = chosenTool[tab].flatMap { id in list.first { $0.id == id } } ?? list.first
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Toggle(isOn: Binding(get: { session.recipe.isTuneOn(group) },
-                                     set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r; Haptics.toggle() })) {
-                    Text("MyTune \(group.title.lowercased())").font(.subheadline.weight(.semibold))
-                }
-                .tint(Theme.blush)
-            }
-            .padding(.horizontal)
-
-            if session.isAnalyzing {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Looking at your photo…").foregroundStyle(.secondary)
-                }
-                .padding(.horizontal)
-                .frame(height: 96, alignment: .top)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(list) { chip in
-                                let selected = chip.id == current?.id
-                                Button {
-                                    withAnimation(.snappy) { chosenTool[tab] = chip.id }
-                                    Haptics.tick()
-                                    if chip.id == "brush" { brushTool = .smooth } else if chip.id == "erase" { brushTool = .erase }
-                                    else if brushTool != nil { brushTool = nil; pendingErase = [] }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Text(chip.title)
-                                        if chip.changed { Circle().fill(selected ? Color.white : Theme.blush).frame(width: 6, height: 6) }
-                                    }
-                                    .font(.footnote.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .foregroundStyle(selected ? Color.white : Theme.ink)
-                                    .background(selected ? Theme.blush : Color(.secondarySystemBackground), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .id(chip.id)
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                            }
-                        }
-                        .padding(.horizontal)
-                    }
-                    .onAppear { if let id = current?.id { proxy.scrollTo(id, anchor: .center) } }
-                }
-
-                Group {
-                    if let current {
-                        if current.id == "brush" {
-                            smoothBrushControls
-                        } else if current.id == "erase" {
-                            VStack(alignment: .leading, spacing: 8) { eraseControls; suggestionArea }
-                        } else if let feature = EditFeature(rawValue: current.id) {
-                            featureRow(feature)
-                        }
-                    } else {
-                        Text(unavailableNote(for: group)).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal)
-                .frame(minHeight: 96, alignment: .top)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.bottom, 14)
-    }
-
+    /// All of an area's tools, one below the other, in clean cards.
     @ViewBuilder
-    private func controls(for group: EditGroup) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private func toolList(for group: EditGroup) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             Toggle(isOn: Binding(get: { session.recipe.isTuneOn(group) },
-                                 set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r })) {
+                                 set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r; Haptics.toggle() })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("MyTune \(group.title.lowercased())").font(.headline)
-                    Text(session.recipe.isTuneOn(group) ? "Your usual edits are on" : "Off: only what you change here is applied")
+                    Text("MyTune \(group.title.lowercased())").font(.subheadline.weight(.semibold))
+                    Text(session.recipe.isTuneOn(group) ? "Your usual edits are on" : "Off: only what you change here")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .tint(Theme.blush)
+            .toolCard()
 
             if session.isAnalyzing {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text("Looking at your photo…").foregroundStyle(.secondary)
                 }
+                .toolCard()
             } else {
                 let usable = group.features.filter { session.available.contains($0) }
-                ForEach(usable) { feature in
-                    featureRow(feature)
+                if !usable.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(usable.enumerated()), id: \.element) { index, feature in
+                            if index > 0 { Divider().padding(.vertical, 2) }
+                            featureRow(feature, compact: true).padding(.vertical, 6)
+                        }
+                    }
+                    .toolCard()
                 }
                 if usable.count < group.features.count {
                     Text(unavailableNote(for: group))
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
+                if group == .face { smoothBrushControls.toolCard() }
+                if group == .background {
+                    VStack(alignment: .leading, spacing: 10) { eraseControls; suggestionArea }.toolCard()
                 }
             }
-
-            if group == .face && !session.isAnalyzing {
-                Divider()
-                smoothBrushControls
-            }
-            if group == .background {
-                Divider()
-                eraseControls
-                suggestionArea
-            }
         }
-        .padding(.bottom, 24)
     }
 
     private func unavailableNote(for group: EditGroup) -> String {
@@ -763,8 +730,8 @@ struct EditorView: View {
         }
     }
 
-    private func featureRow(_ feature: EditFeature) -> some View {
-        FeatureRow(feature: feature,
+    private func featureRow(_ feature: EditFeature, compact: Bool = false) -> some View {
+        FeatureRow(feature: feature, compact: compact,
                    setting: Binding(get: { session.recipe[feature] },
                                     set: { value in
                                         // Moving a slider changes only that edit. It never brings back the rest of the tune.
@@ -805,5 +772,15 @@ struct EditorView: View {
                 Label("Suggest from your habits", systemImage: "sparkles")
             }
         }
+    }
+}
+
+private extension View {
+    /// A rounded, quiet card for a group of tools.
+    func toolCard() -> some View {
+        padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
