@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Use MyTune directly in your phone's Photos app": the two ways in, step by step, for new users.
+/// "Use MyTune in your iPhone's Photos app": the two ways in, step by step, for new users.
 struct PhotosGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var route = 0
@@ -31,7 +31,7 @@ struct PhotosGuideView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Label("Use MyTune directly in your phone's Photos app", systemImage: "photo.on.rectangle")
+                    Label("Use MyTune in your iPhone's Photos app", systemImage: "photo.on.rectangle")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(Theme.ink)
                     Text("Straight from the Photos app you already use.")
@@ -110,7 +110,7 @@ struct PhotosGuideCard: View {
                 .foregroundStyle(Theme.blush)
                 .frame(width: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Use MyTune directly in your phone's Photos app").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                Text("Use MyTune in your iPhone's Photos app").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                 Text("Straight from the Photos app you already use.").font(.footnote).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 0)
