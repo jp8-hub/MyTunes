@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Use MyTune directly in your phone's Photos app": the two ways in, step by step, for new users.
+/// "Use MyTune in your iPhone's own Photos app": the two ways in, step by step, for new users.
 struct PhotosGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var route = 0
@@ -31,10 +31,10 @@ struct PhotosGuideView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Label("Use MyTune directly in your phone's Photos app", systemImage: "photo.on.rectangle")
+                    Label("Use MyTune in your iPhone's own Photos app", systemImage: "photo.on.rectangle")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(Theme.ink)
-                    Text("Straight from the Photos app you already use.")
+                    Text("Apple's built-in Photos app, the one you already use.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                     Text("Tune any picture in 2 taps")
@@ -58,7 +58,7 @@ struct PhotosGuideView: View {
                 .padding(20)
             }
             .background(Theme.paper.ignoresSafeArea())
-            .navigationTitle("Photos app")
+            .navigationTitle("Your Photos app")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Got it") { dismiss() }.tint(Theme.blush) }
@@ -110,8 +110,8 @@ struct PhotosGuideCard: View {
                 .foregroundStyle(Theme.blush)
                 .frame(width: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Use MyTune directly in your phone's Photos app").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                Text("Straight from the Photos app you already use.").font(.footnote).foregroundStyle(Theme.muted)
+                Text("Use MyTune in your iPhone's own Photos app").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                Text("Apple's built-in Photos app, the one you already use.").font(.footnote).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 0)
             Button(action: close) {
