@@ -15,18 +15,33 @@ enum Reshaper {
             }
         }
         if recipe.isGroupEnabled(.body) {
-          for body in analysis.bodiesToEdit {
+          // No skeleton found (common in tight, cut-off group shots): shoulders guessed from the face
+          // and the person's outline, so arm and shoulder edits still work.
+          let bodies = analysis.bodiesToEdit.isEmpty ? [guessedUpperBody(analysis)].compactMap { $0 } : analysis.bodiesToEdit
+          for found in bodies {
             let mask = analysis.personBitmap
             // Without the person's outline the room can't be kept still: no body edits then.
-            guard mask != nil else { Diag.log("Body edits skipped: no person outline"); continue }
-            guard let scale = plausibleSize(of: body, in: analysis) else {
-                Diag.log("Body edits skipped: the found joints do not fit together")
-                continue
+            guard mask != nil else { continue }
+            // A half-body photo (hips out of the picture) often gets a wrong guess for the hips:
+            // then the edits hold on to the shoulders and arms only.
+            var body = found
+            var scale = plausibleSize(of: body, in: analysis)
+            if scale == nil {
+                for joint in [Joint.leftHip, .rightHip, .root, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle] { body.joints[joint] = nil }
+                scale = plausibleSize(of: body, in: analysis)
             }
+            if scale == nil || (body.joints[.leftShoulder] == nil && body.joints[.rightShoulder] == nil),
+               let guessed = guessedUpperBody(analysis) {
+                // The joints found don't hold together: shoulders from the face and outline instead.
+                for (joint, point) in guessed.joints where body.joints[joint] == nil || scale == nil { body.joints[joint] = point }
+                scale = plausibleSize(of: body, in: analysis)
+            }
+            guard let scale else { continue }
             var ops: [WarpOp] = []
             ops += waist(body, mask: mask, value: recipe.amount(.waist))
             ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
             ops += arms(body, mask: mask, value: recipe.amount(.arms))
+            ops += upperArms(body, mask: mask, value: recipe.amount(.upperArms))
             ops += hips(body, mask: mask, value: recipe.amount(.hips))
             // Hard limits: no move bigger than a small part of the body, no reach beyond it, and
             // nothing that starts away from the person (a wrong joint must not move the room).
@@ -265,9 +280,16 @@ enum Reshaper {
     }
 
     private static func shoulderWidth(_ body: BodyInfo) -> CGFloat? {
-        guard let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder] else { return nil }
-        let width = hypot(l.x - r.x, l.y - r.y)
-        return width > 4 ? width : nil
+        if let l = body.joints[.leftShoulder], let r = body.joints[.rightShoulder] {
+            let width = hypot(l.x - r.x, l.y - r.y)
+            return width > 4 ? width : nil
+        }
+        // One shoulder hidden (hair, a turn, the photo's edge): twice its distance to the neck.
+        if let one = body.joints[.leftShoulder] ?? body.joints[.rightShoulder], let neck = body.joints[.neck] {
+            let width = hypot(one.x - neck.x, one.y - neck.y) * 2
+            return width > 8 ? width : nil
+        }
+        return nil
     }
 
     private typealias Side = (edge: CGPoint, inward: CGVector, half: CGFloat)
@@ -335,10 +357,10 @@ enum Reshaper {
             case let (nil, el?, wr?): segments.append((el, wr, false))
             case let (sh?, nil, wr?): segments.append((sh, wr, true))
             case let (sh?, nil, nil):
-                // Only the shoulder was found (often from the side): follow the arm down the outline.
-                if let torsoLength, let mask {
-                    let end = CGPoint(x: sh.x, y: sh.y - torsoLength * 0.45)
-                    if mask.contains(end) { segments.append((sh, end, true)) }
+                // Only the shoulder was found (from the side, or the arm leaves the photo before the
+                // elbow): follow the upper arm down the outline as far as it is in the photo.
+                if let mask, let end = upperArmEnd(from: sh, body: body, torsoLength: torsoLength, mask: mask) {
+                    segments.append((sh, end, true))
                 }
             default: break
             }
@@ -376,6 +398,147 @@ enum Reshaper {
         return ops
     }
 
+    /// Neck and shoulders from the main face and the outline below it, for photos where no body was found.
+    static func guessedUpperBody(_ analysis: PhotoAnalysis) -> BodyInfo? {
+        guard let mask = analysis.personBitmap,
+              let face = analysis.faces.max(by: { $0.bounds.width < $1.bounds.width }) else { return nil }
+        let fh = face.bounds.height
+        let neck = CGPoint(x: face.bounds.midX, y: face.bounds.minY - fh * 0.3)
+        let y = neck.y - fh * 0.3
+        let start = CGPoint(x: neck.x, y: y)
+        guard y > 0, mask.contains(start),
+              let left = mask.edge(from: start, direction: CGVector(dx: -1, dy: 0), maxDistance: fh * 2.5),
+              let right = mask.edge(from: start, direction: CGVector(dx: 1, dy: 0), maxDistance: fh * 2.5) else { return nil }
+        // Next to other people the outline can run on into them: then a typical shoulder width.
+        let l = max(left.x, neck.x - fh * 1.25), r = min(right.x, neck.x + fh * 1.25)
+        guard r - l > fh * 1.3 else { return nil }
+        var body = BodyInfo(joints: [:])
+        body.joints[.neck] = neck
+        body.joints[.nose] = CGPoint(x: face.bounds.midX, y: face.bounds.midY)
+        body.joints[.rightShoulder] = CGPoint(x: l + fh * 0.3, y: y)
+        body.joints[.leftShoulder] = CGPoint(x: r - fh * 0.3, y: y)
+        return body
+    }
+
+    /// Where an upper arm without a found elbow ends: straight down from the shoulder (a typical
+    /// upper arm length), but only as far as the person's outline reaches in the photo.
+    private static func upperArmEnd(from shoulder: CGPoint, body: BodyInfo, torsoLength: CGFloat?, mask: MaskBitmap) -> CGPoint? {
+        let length = torsoLength.map { $0 * 0.45 } ?? (shoulderWidth(body) ?? 0) * 0.75
+        guard length > 8 else { return nil }
+        var end: CGPoint?
+        for k in stride(from: CGFloat(0.25), through: 1, by: 0.125) {
+            let p = CGPoint(x: shoulder.x, y: shoulder.y - length * k)
+            guard p.y > 0, mask.contains(p) else { break }
+            end = p
+        }
+        guard let end, shoulder.y - end.y > length * 0.25 else { return nil }
+        return end
+    }
+
+    /// Which way the person faces in the picture: +1 right, -1 left, 0 toward or away from the
+    /// camera. Votes from the nose against the ears and neck, the knees (sitting: they point
+    /// forward) and the outline (the bottom sticks out behind the hips, the belly much less).
+    static func facing(_ body: BodyInfo, mask: MaskBitmap?) -> CGFloat {
+        let j = body.joints
+        var vote: CGFloat = 0
+        let shoulders = shoulderWidth(body) ?? 0
+        let t = torso(body)
+        // Facing the camera (or showing the back): wide shoulders.
+        if let t, shoulders > t.length * 0.55 { return 0 }
+        // The body decides; the head only breaks a tie (people often turn the face to the camera
+        // while the body stands sideways).
+        if let t {
+            for knee in [j[.leftKnee], j[.rightKnee]].compactMap({ $0 }) {
+                // A knee well in front of the hip (sitting, or a step) shows the front.
+                if abs(knee.x - t.hip.x) > t.length * 0.25 { vote += (knee.x > t.hip.x ? 1 : -1) * 1.5 }
+            }
+            if let mask {
+                // The outline at bottom height: the side that reaches further from the hip is the back.
+                let down = CGVector(from: t.shoulder, to: t.hip).normalized
+                let p = CGPoint(x: t.hip.x + down.dx * t.length * 0.1, y: t.hip.y + down.dy * t.length * 0.1)
+                if mask.contains(p),
+                   let r = mask.edge(from: p, direction: CGVector(dx: 1, dy: 0), maxDistance: t.length),
+                   let l = mask.edge(from: p, direction: CGVector(dx: -1, dy: 0), maxDistance: t.length) {
+                    let dr = r.x - p.x, dl = p.x - l.x
+                    if max(dr, dl) > min(dr, dl) * 1.35 { vote += (dr > dl ? -1 : 1) * 2 }
+                }
+            }
+        }
+        if let nose = j[.nose] {
+            var head: CGFloat = 0
+            let ears = [j[.leftEar], j[.rightEar]].compactMap { $0 }
+            let eyes = [j[.leftEye], j[.rightEye]].compactMap { $0 }
+            let eyeGap = eyes.count == 2 ? abs(eyes[0].x - eyes[1].x) : 0
+            if ears.count == 1, let ear = ears.first, abs(nose.x - ear.x) > max(eyeGap * 1.5, 4) {
+                // A profile: one ear, the nose well to one side of it. The strongest head cue.
+                head = (nose.x > ear.x ? 1 : -1) * 2.8
+            } else if eyes.count == 2, eyeGap > 2 {
+                let middle = (eyes[0].x + eyes[1].x) / 2
+                if abs(nose.x - middle) > eyeGap * 0.3 { head = nose.x > middle ? 1 : -1 }
+            } else if ears.isEmpty, let neck = j[.neck], abs(nose.x - neck.x) > 2 {
+                head = (nose.x > neck.x ? 1 : -1) * 0.6
+            }
+            vote += head * (t == nil ? 2 : 0.9)
+        }
+        return vote > 0.5 ? 1 : vote < -0.5 ? -1 : 0
+    }
+
+    /// The soft back and underside of the upper arm (between shoulder and elbow): only that
+    /// contour moves, so the arm keeps its shape and just loses the bulge.
+    private static func upperArms(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+        guard value != 0, let mask else { return [] }
+        let v = CGFloat(value)
+        let j = body.joints
+        let t = torso(body)
+        let reference = max(shoulderWidth(body) ?? 0, (t?.length ?? (shoulderWidth(body) ?? 100) / 0.8) * 0.8)
+        let face = facing(body, mask: mask)
+        // The middle of the body: torso, else the neck or head (one shoulder may be hidden).
+        let shoulderXs: [CGFloat] = [j[.leftShoulder], j[.rightShoulder]].compactMap { $0?.x }
+        let shoulderMid: CGFloat = shoulderXs.isEmpty ? 0 : shoulderXs.reduce(0, +) / CGFloat(shoulderXs.count)
+        let headX: CGFloat? = (j[.neck] ?? j[.nose])?.x
+        let torsoX: CGFloat? = t.map { ($0.hip.x + $0.shoulder.x) / 2 }
+        let centreX: CGFloat = torsoX ?? headX ?? shoulderMid
+        var ops: [WarpOp] = []
+        for (s, e) in [(Joint.leftShoulder, Joint.leftElbow), (.rightShoulder, .rightElbow)] {
+            guard let sh = j[s] else { continue }
+            guard let el = j[e] ?? upperArmEnd(from: sh, body: body, torsoLength: t?.length, mask: mask) else { continue }
+            let length = hypot(el.x - sh.x, el.y - sh.y)
+            guard length > 8 else { continue }
+            let along = CGVector(from: sh, to: el).normalized
+            let normal = CGVector(dx: along.dy, dy: -along.dx)
+            // Which side of the arm is the soft back / underside?
+            var side: CGFloat
+            if abs(along.dy) < 0.6 {
+                // Raised or held out: the underside is the one facing down.
+                side = normal.dy < 0 ? 1 : -1
+            } else if face != 0 {
+                // From the side: the side facing the back of the body.
+                side = (normal.dx * -face) > 0 ? 1 : -1
+            } else {
+                // From the front: the outer side, away from the body.
+                let mid = CGPoint(x: (sh.x + el.x) / 2, y: (sh.y + el.y) / 2)
+                side = (normal.dx * (mid.x - centreX)) > 0 ? 1 : -1
+            }
+            let outward = CGVector(dx: normal.dx * side, dy: normal.dy * side)
+            let typical = reference * 0.11
+            for (k, weight) in [(CGFloat(0.35), CGFloat(0.8)), (0.55, 1.0), (0.75, 0.75)] {
+                let point = CGPoint(x: sh.x + (el.x - sh.x) * k, y: sh.y + (el.y - sh.y) * k)
+                    guard mask.contains(point) else { continue }
+                // The arm's own outline; when hair or the body hides it, a typical arm width (gentler).
+                var half = typical
+                var w = weight * 0.6
+                if let edge = mask.edge(from: point, direction: outward, maxDistance: typical * 2.2) {
+                    let found = hypot(edge.x - point.x, edge.y - point.y)
+                    if found > typical * 0.25 { half = found; w = weight }
+                }
+                let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
+                ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.38 * w,
+                                 inside: half * 0.9, outside: half * 1.0, along: length * 0.22))
+            }
+        }
+        return ops
+    }
+
     private static func hips(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
         guard value != 0, let t = torso(body) else { return [] }
         let v = CGFloat(value)
@@ -384,13 +547,14 @@ enum Reshaper {
         let down = CGVector(from: t.shoulder, to: t.hip).normalized
         let point = CGPoint(x: t.hip.x + down.dx * t.length * 0.1, y: t.hip.y + down.dy * t.length * 0.1)
         let across = CGVector(dx: down.dy, dy: -down.dx)
-        let isSideView = sw < t.length * 0.4
+        let face = facing(body, mask: mask)
+        let isSideView = face != 0
         var found = sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.8,
                           typicalHalf: isSideView ? t.length * 0.3 : max(sw * 0.45, t.length * 0.3))
-        if isSideView, let nose = body.joints[.nose] ?? body.joints[.leftEar] ?? body.joints[.rightEar] {
-            // From the side, only the back: the side facing away from where the nose points.
-            let facing = CGVector(dx: nose.x - t.shoulder.x, dy: 0)
-            found = found.filter { ($0.inward.dx * facing.dx) > 0 }
+        if isSideView {
+            // From the side, only the back (the bottom): the side facing away from where the person
+            // looks. The belly and the front stay where they are.
+            found = found.filter { ($0.inward.dx * face) > 0 }
         }
         return found.map { side in
             let reach = max(side.half, t.length * 0.15)

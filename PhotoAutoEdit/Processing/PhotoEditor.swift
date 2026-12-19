@@ -417,7 +417,7 @@ enum PhotoEditor {
                 let lifted = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.1])
                 let tinted = lifted.applyingFilter("CIColorMonochrome", parameters: [
                     kCIInputColorKey: CIColor(red: shade.rgb.red, green: shade.rgb.green, blue: shade.rgb.blue), kCIInputIntensityKey: 1.0])
-                image = blend(tinted, over: image, mask: mask, strength: min(1, 0.5 + 0.5 * eyeColour))
+                image = blend(tinted, over: image, mask: mask, strength: min(1, 0.65 + 0.45 * eyeColour))
             }
         }
 

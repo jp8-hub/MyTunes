@@ -456,7 +456,7 @@ final class EditSession: ObservableObject, Identifiable {
         guard !isEraseRunning, let analysis else { return }
         let wanted = eraseGeneration
         let removePeople = recipe.isActive(.removePeople), strokes = strokes, source = previewSource
-        guard removePeople || !strokes.isEmpty else { return }
+        guard removePeople || !strokes.isEmpty else { isErasing = false; scheduleRender(); return }
         isEraseRunning = true
         Task {
             let erased = await Task.detached(priority: .userInitiated) {
@@ -504,6 +504,10 @@ final class EditSession: ObservableObject, Identifiable {
             if self.sharpPending {
                 self.sharpPending = false
                 self.requestSharp()
+            } else if !self.isDrafting {
+                // Nothing more to come: never leave the "busy" state on (a render that was
+                // overtaken or failed would otherwise keep it forever).
+                self.isRendering = false
             }
         }
     }
