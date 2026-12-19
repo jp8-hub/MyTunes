@@ -33,7 +33,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     // Face: retouch
     case smoothSkin, brightenEyes, whitenTeeth, lipColour
     // Face: shape
-    case faceSize, faceWidth, jawline, chin, doubleChin, forehead, eyeSize, noseWidth, noseLength, lips, neckWidth
+    case faceSize, faceWidth, faceHeight, jawline, chin, doubleChin, forehead, eyeSize, noseWidth, noseLength, lips, neckWidth
     // Body
     case shoulders, arms, waist, hips, lengthenLegs
     // Background / whole picture
@@ -43,7 +43,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
 
     var group: EditGroup {
         switch self {
-        case .smoothSkin, .brightenEyes, .whitenTeeth, .lipColour, .faceSize, .faceWidth, .jawline, .chin,
+        case .smoothSkin, .brightenEyes, .whitenTeeth, .lipColour, .faceSize, .faceWidth, .faceHeight, .jawline, .chin,
              .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips, .neckWidth: return .face
         case .shoulders, .arms, .waist, .hips, .lengthenLegs: return .body
         default: return .background
@@ -58,6 +58,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .lipColour: return "Lip colour"
         case .faceSize: return "Face size"
         case .faceWidth: return "Face width"
+        case .faceHeight: return "Face height"
         case .jawline: return "Jawline"
         case .chin: return "Chin"
         case .doubleChin: return "Double chin"
@@ -88,7 +89,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .faceSize: return ("smaller", "bigger")
         case .faceWidth, .noseWidth, .neckWidth, .shoulders, .waist: return ("thinner", "wider")
         case .jawline: return ("softer", "sharper")
-        case .chin, .forehead, .noseLength: return ("shorter", "longer")
+        case .chin, .forehead, .noseLength, .faceHeight: return ("shorter", "longer")
         case .eyeSize: return ("smaller", "bigger")
         case .lips: return ("thinner", "fuller")
         case .arms, .doubleChin: return ("slimmer", "fuller")
@@ -116,7 +117,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     /// Edits that move pixels (liquify) rather than change colours.
     var isShape: Bool {
         switch self {
-        case .faceSize, .faceWidth, .jawline, .chin, .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips,
+        case .faceSize, .faceWidth, .faceHeight, .jawline, .chin, .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips,
              .neckWidth, .shoulders, .arms, .waist, .hips, .lengthenLegs: return true
         default: return false
         }

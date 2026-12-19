@@ -16,6 +16,8 @@ enum EditorTab: Hashable, Identifiable, CaseIterable {
     }
 }
 
+enum BrushTool { case erase, smooth }
+
 struct EditorView: View {
     @ObservedObject var session: EditSession
     @State private var tab: EditorTab = .face
@@ -23,7 +25,14 @@ struct EditorView: View {
     @State private var cropDragStart: CropSettings?
     @State private var cropHandle: Int?
     @State private var showOriginal = false
-    @State private var eraseMode = false
+    /// The brush that is on (erase things, or smooth skin), or nil.
+    @State private var brushTool: BrushTool?
+    /// The brush rubs out what was painted instead of painting.
+    @State private var eraserOn = false
+    @State private var brushSize = 0.3
+    @State private var smoothStrength = 0.7
+    /// Painted with the erase brush but not erased yet: can still be rubbed out or undone stroke by stroke.
+    @State private var pendingErase: [BrushStroke] = []
     /// The brush stroke being drawn right now (normalized, bottom-left origin).
     @State private var currentStroke: [CGPoint] = []
     @State private var suggestion: BackgroundSuggestion?
@@ -72,9 +81,9 @@ struct EditorView: View {
         .background(toolsHidden ? Color.black : Theme.paper)
         .animation(.spring(response: 0.35, dampingFraction: 0.88), value: toolsHidden)
         .onChange(of: tab) { _, newTab in
-            if newTab == .crop { eraseMode = false; resetZoom() }
+            if newTab == .crop { resetZoom() }
+            if brushTool == .erase && newTab != .background || brushTool == .smooth && newTab != .face { brushTool = nil }
         }
-        .onChange(of: eraseMode) { _, erasing in if erasing { resetZoom() } }
     }
 
     // MARK: Choosing the person
@@ -151,7 +160,8 @@ struct EditorView: View {
         })
     }
 
-    private var canZoom: Bool { !eraseMode && !isCropping }
+    private var canZoom: Bool { !isCropping }
+    private var brushActive: Bool { brushTool != nil && !isCropping }
 
     private func resetZoom() {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
@@ -166,89 +176,44 @@ struct EditorView: View {
         return CGSize(width: min(max(proposed.width, -maxX), maxX), height: min(max(proposed.height, -maxY), maxY))
     }
 
-    private func zoomGesture(fitted: CGRect, view: CGSize) -> some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                zoom = min(max(zoomAtStart * value.magnification, 1), 6)
-                pan = clampedPan(pan, zoom: zoom, fitted: fitted, view: view)
-            }
-            .onEnded { _ in
-                zoomAtStart = zoom
-                panAtStart = pan
-                if zoom < 1.05 { resetZoom() }
-            }
-    }
-
-    private func panGesture(fitted: CGRect, view: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 4)
-            .onChanged { value in
-                guard zoom > 1 else { return }
-                pan = clampedPan(CGSize(width: panAtStart.width + value.translation.width,
-                                        height: panAtStart.height + value.translation.height),
-                                 zoom: zoom, fitted: fitted, view: view)
-            }
-            .onEnded { _ in panAtStart = pan }
-    }
-
-    /// Double-tap: zoom in to where the finger is, or back out.
-    private func doubleTapZoom(fitted: CGRect, view: CGSize) -> some Gesture {
-        SpatialTapGesture(count: 2).onEnded { value in
-            if zoom > 1 { resetZoom(); return }
-            let target: CGFloat = 2.5
-            let centre = CGPoint(x: view.width / 2, y: view.height / 2)
-            let proposed = CGSize(width: (centre.x - value.location.x) * target,
-                                  height: (centre.y - value.location.y) * target)
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                zoom = target
-                pan = clampedPan(proposed, zoom: target, fitted: fitted, view: view)
-            }
-            zoomAtStart = target
-            panAtStart = pan
-        }
+    /// From a point on screen to the same point on the photo as it lies unzoomed.
+    private func unzoomed(_ point: CGPoint, view: CGSize) -> CGPoint {
+        let c = CGPoint(x: view.width / 2, y: view.height / 2)
+        return CGPoint(x: c.x + (point.x - c.x - pan.width) / zoom, y: c.y + (point.y - c.y - pan.height) / zoom)
     }
 
     private var isCropping: Bool { tab == .crop }
 
     // MARK: Photo
 
+    /// Brush size on screen, in points (before zoom): small by default, adjustable.
+    private var brushPoints: CGFloat { 8 + CGFloat(brushSize) * 52 }
+
     private var photo: some View {
         GeometryReader { geo in
+            // The edited photo, always (also zoomed in); the original only while holding to compare.
             let full = showOriginal ? session.original : (session.preview ?? session.original)
             // While cropping, show the whole photo with the crop frame; otherwise show the cropped photo.
             let crop = isCropping ? CropSettings() : session.crop
             let image = full.cropped(to: crop)
             let fitted = fittedRect(for: image.size, in: geo.size)
-            // Brush width: about a fingertip on screen, stored relative to the whole photo's longer side.
-            let brushPoints: CGFloat = 32
-            let shownLong = max(fitted.width, fitted.height, 1)
-            let cropLong = max(crop.rect.width * full.size.width, crop.rect.height * full.size.height)
-            let fullLong = max(full.size.width, full.size.height, 1)
-            let brushWidth = brushPoints / shownLong * cropLong / fullLong
             ZStack {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .scaleEffect(zoom)
-                    .offset(pan)
+                ZStack {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    if brushTool != nil && !isCropping {
+                        brushOverlay(fitted: fitted, crop: crop)
+                    }
+                }
+                .scaleEffect(zoom)
+                .offset(pan)
                 if isCropping {
                     cropOverlay(fitted: fitted)
                 }
-                if eraseMode, currentStroke.count > 0 {
-                    Path { path in
-                        let points = currentStroke.map { point -> CGPoint in
-                            // Stored in whole-photo units; draw on the cropped photo.
-                            let x = (point.x - crop.rect.minX) / crop.rect.width
-                            let y = ((1 - point.y) - crop.rect.minY) / crop.rect.height
-                            return CGPoint(x: fitted.minX + x * fitted.width, y: fitted.minY + y * fitted.height)
-                        }
-                        path.addLines(points)
-                        if points.count == 1, let p = points.first { path.addLine(to: p) }
-                    }
-                    .stroke(Theme.blush.opacity(0.55), style: StrokeStyle(lineWidth: brushPoints, lineCap: .round, lineJoin: .round))
-                    .allowsHitTesting(false)
-                }
-                if session.isAnalyzing || session.isRendering || session.isErasing {
+                if session.isAnalyzing || session.isErasing {
                     HStack(spacing: 6) {
                         ProgressView().tint(.white)
                         if session.isErasing { Text("Erasing…").font(.caption.bold()).foregroundStyle(.white) }
@@ -257,9 +222,11 @@ struct EditorView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding()
+                    .allowsHitTesting(false)
                 }
-                if eraseMode {
-                    Text("Paint over anything you want gone")
+                if let tool = brushTool, !isCropping {
+                    Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
+                         : "Paint where the skin should be smoother · two fingers zoom")
                         .font(.footnote.bold())
                         .padding(8)
                         .background(.ultraThinMaterial, in: Capsule())
@@ -267,17 +234,57 @@ struct EditorView: View {
                         .padding(.top)
                         .allowsHitTesting(false)
                 }
+                if !isCropping {
+                    PhotoTouchView(
+                        brushActive: brushActive,
+                        onPaint: { phase, location in paint(phase, location, fitted: fitted, crop: crop, full: full.size, view: geo.size) },
+                        onTransform: { phase, scale, start, now in
+                            switch phase {
+                            case .began: zoomAtStart = zoom; panAtStart = pan
+                            case .changed:
+                                let z = min(max(zoomAtStart * scale, 1), 8)
+                                let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                                // Keep the spot between the fingers under the fingers.
+                                let u = CGPoint(x: c.x + (start.x - c.x - panAtStart.width) / zoomAtStart,
+                                                y: c.y + (start.y - c.y - panAtStart.height) / zoomAtStart)
+                                zoom = z
+                                pan = clampedPan(CGSize(width: now.x - c.x - (u.x - c.x) * z, height: now.y - c.y - (u.y - c.y) * z),
+                                                 zoom: z, fitted: fitted, view: geo.size)
+                            case .ended, .cancelled:
+                                zoomAtStart = zoom; panAtStart = pan
+                                if zoom < 1.05 { resetZoom() }
+                            }
+                        },
+                        onPan: { phase, translation in
+                            switch phase {
+                            case .began: panAtStart = pan
+                            case .changed:
+                                guard zoom > 1 else { return }
+                                pan = clampedPan(CGSize(width: panAtStart.width + translation.width, height: panAtStart.height + translation.height),
+                                                 zoom: zoom, fitted: fitted, view: geo.size)
+                            case .ended, .cancelled: panAtStart = pan
+                            }
+                        },
+                        onCompare: { showOriginal = $0 },
+                        onDoubleTap: { location in
+                            if zoom > 1 { resetZoom(); return }
+                            let target: CGFloat = 2.5
+                            let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                zoom = target
+                                pan = clampedPan(CGSize(width: (c.x - location.x) * target, height: (c.y - location.y) * target),
+                                                 zoom: target, fitted: fitted, view: geo.size)
+                            }
+                            zoomAtStart = target
+                            panAtStart = pan
+                        })
+                }
             }
             .contentShape(Rectangle())
-            .gesture(eraseMode ? brushGesture(fitted: fitted, crop: crop, width: brushWidth) : nil)
             .gesture(isCropping ? cropGesture(fitted: fitted, imageSize: full.size) : nil)
-            .simultaneousGesture(canZoom && zoom == 1 ? compareGesture : nil)
-            .simultaneousGesture(canZoom ? zoomGesture(fitted: fitted, view: geo.size) : nil)
-            .simultaneousGesture(canZoom && zoom > 1 ? panGesture(fitted: fitted, view: geo.size) : nil)
-            .simultaneousGesture(canZoom ? doubleTapZoom(fitted: fitted, view: geo.size) : nil)
         }
         .overlay(alignment: .bottomLeading) {
-            if !eraseMode && !isCropping && !toolsHidden {
+            if brushTool == nil && !isCropping && !toolsHidden {
                 Text(zoom > 1 ? "Double-tap to zoom out" : "Hold to compare · pinch to zoom")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
@@ -287,6 +294,70 @@ struct EditorView: View {
         }
         .overlay(alignment: .bottomTrailing) { undoButtons }
         .overlay(alignment: .top) { appliedNote }
+    }
+
+    // MARK: Brushes
+
+    /// One finger on the photo while a brush is on: paint (or rub out) at the spot under the finger.
+    private func paint(_ phase: PhotoTouchView.Phase, _ location: CGPoint, fitted: CGRect, crop: CropSettings,
+                       full: CGSize, view: CGSize) {
+        guard fitted.width > 0, fitted.height > 0, let tool = brushTool else { return }
+        switch phase {
+        case .began, .changed:
+            let p = unzoomed(location, view: view)
+            // Position on the shown (maybe cropped) photo, then in whole-photo units, origin bottom left.
+            let sx = min(max((p.x - fitted.minX) / fitted.width, 0), 1)
+            let sy = min(max((p.y - fitted.minY) / fitted.height, 0), 1)
+            currentStroke.append(CGPoint(x: crop.rect.minX + sx * crop.rect.width, y: 1 - (crop.rect.minY + sy * crop.rect.height)))
+        case .cancelled:
+            currentStroke = []
+        case .ended:
+            guard !currentStroke.isEmpty else { return }
+            // Brush width relative to the whole photo's longer side; zooming in paints finer.
+            let shownLong = max(fitted.width, fitted.height, 1)
+            let cropLong = max(crop.rect.width * full.width, crop.rect.height * full.height)
+            let fullLong = max(full.width, full.height, 1)
+            let width = brushPoints / zoom / shownLong * cropLong / fullLong
+            let stroke = BrushStroke(points: currentStroke, width: width, isEraser: eraserOn,
+                                     strength: tool == .smooth ? CGFloat(smoothStrength) : 1)
+            switch tool {
+            case .erase: pendingErase.append(stroke)
+            case .smooth: session.addSmoothStroke(stroke)
+            }
+            currentStroke = []
+        }
+    }
+
+    /// What the brush has painted so far, drawn on the photo (it zooms with the photo).
+    private func brushOverlay(fitted: CGRect, crop: CropSettings) -> some View {
+        let strokes = (brushTool == .erase ? pendingErase : session.smoothStrokes)
+            + (currentStroke.isEmpty ? [] : [BrushStroke(points: currentStroke, width: brushPoints / zoom / max(fitted.width, fitted.height, 1)
+                                                         * max(crop.rect.width * session.original.size.width, crop.rect.height * session.original.size.height)
+                                                         / max(session.original.size.width, session.original.size.height, 1),
+                                                         isEraser: eraserOn)])
+        let colour = brushTool == .erase ? Theme.blush : Color.white
+        return Canvas { context, _ in
+            context.opacity = brushTool == .erase ? 0.55 : 0.32
+            context.drawLayer { layer in
+                let fullLong = max(session.original.size.width, session.original.size.height, 1)
+                let shownLong = max(fitted.width, fitted.height)
+                let cropLong = max(crop.rect.width * session.original.size.width, crop.rect.height * session.original.size.height)
+                for stroke in strokes {
+                    var path = Path()
+                    let points = stroke.points.map { point -> CGPoint in
+                        let x = (point.x - crop.rect.minX) / crop.rect.width
+                        let y = ((1 - point.y) - crop.rect.minY) / crop.rect.height
+                        return CGPoint(x: fitted.minX + x * fitted.width, y: fitted.minY + y * fitted.height)
+                    }
+                    path.addLines(points)
+                    if points.count == 1, let p = points.first { path.addLine(to: CGPoint(x: p.x + 0.1, y: p.y)) }
+                    let line = stroke.width * fullLong / max(cropLong, 1) * shownLong
+                    layer.blendMode = stroke.isEraser ? .clear : .normal
+                    layer.stroke(path, with: .color(colour), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 
     // MARK: Undo, redo and the MyTune note
@@ -316,7 +387,7 @@ struct EditorView: View {
 
     @ViewBuilder
     private var appliedNote: some View {
-        if let note = session.appliedNote, !eraseMode, !isCropping, !toolsHidden {
+        if let note = session.appliedNote, brushTool == nil, !isCropping, !toolsHidden {
             Button { withAnimation { session.dismissAppliedNote() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
@@ -436,30 +507,6 @@ struct EditorView: View {
         .padding(.bottom, 24)
     }
 
-    private var compareGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.15, maximumDistance: 30)
-            .onChanged { _ in showOriginal = true }
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onEnded { _ in showOriginal = false }
-    }
-
-    private func brushGesture(fitted: CGRect, crop: CropSettings, width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                guard fitted.width > 0, fitted.height > 0 else { return }
-                // Position on the shown (maybe cropped) photo, then in whole-photo units, origin bottom left.
-                let sx = min(max((value.location.x - fitted.minX) / fitted.width, 0), 1)
-                let sy = min(max((value.location.y - fitted.minY) / fitted.height, 0), 1)
-                let x = crop.rect.minX + sx * crop.rect.width
-                let y = 1 - (crop.rect.minY + sy * crop.rect.height)
-                currentStroke.append(CGPoint(x: x, y: y))
-            }
-            .onEnded { _ in
-                session.addStroke(BrushStroke(points: currentStroke, width: width))
-                currentStroke = []
-            }
-    }
-
     private func fittedRect(for imageSize: CGSize, in box: CGSize) -> CGRect {
         guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
         let scale = min(box.width / imageSize.width, box.height / imageSize.height)
@@ -483,7 +530,7 @@ struct EditorView: View {
                     ProgressView()
                     Text("Looking at your photo…").foregroundStyle(.secondary)
                 }
-            } else if session.recipe.isGroupEnabled(group) {
+            } else {
                 let usable = group.features.filter { session.available.contains($0) }
                 ForEach(usable) { feature in
                     featureRow(feature)
@@ -495,6 +542,10 @@ struct EditorView: View {
                 }
             }
 
+            if group == .face && !session.isAnalyzing {
+                Divider()
+                smoothBrushControls
+            }
             if group == .background {
                 Divider()
                 eraseControls
@@ -514,34 +565,92 @@ struct EditorView: View {
 
     private var eraseControls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: $eraseMode) {
+            Toggle(isOn: Binding(get: { brushTool == .erase }, set: { on in
+                brushTool = on ? .erase : nil
+                eraserOn = false
+                if !on { pendingErase = [] }
+            })) {
                 Label("Erase brush", systemImage: "eraser")
             }
-            if eraseMode || !session.strokes.isEmpty {
-                HStack {
-                    Button {
-                        session.undoStroke()
-                    } label: {
-                        Label("Undo", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(session.strokes.isEmpty)
-                    Spacer()
-                    Button(role: .destructive) {
-                        session.clearStrokes()
-                    } label: {
-                        Label("Clear", systemImage: "xmark.circle")
-                    }
-                    .disabled(session.strokes.isEmpty)
+            if brushTool == .erase {
+                brushSettings(undo: { if !pendingErase.isEmpty { pendingErase.removeLast() } },
+                              clear: { pendingErase = [] }, canUndo: !pendingErase.isEmpty)
+                Button {
+                    session.addStrokes(pendingErase)
+                    pendingErase = []
+                    eraserOn = false
+                } label: {
+                    Label("Erase painted area", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.blush)
+                .disabled(!pendingErase.contains(where: { !$0.isEraser }))
+            }
+            if !session.strokes.isEmpty {
+                HStack {
+                    Button { session.undoStroke() } label: { Label("Bring back last erase", systemImage: "arrow.uturn.backward") }
+                    Spacer()
+                    Button(role: .destructive) { session.clearStrokes() } label: { Label("Bring all back", systemImage: "xmark.circle") }
+                }
+                .font(.footnote)
                 .buttonStyle(.bordered)
             }
+        }
+    }
+
+    /// The smoothing brush, for skin areas the user picks.
+    private var smoothBrushControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(get: { brushTool == .smooth }, set: { on in
+                brushTool = on ? .smooth : nil
+                eraserOn = false
+            })) {
+                Label("Smooth brush", systemImage: "paintbrush.pointed")
+            }
+            if brushTool == .smooth {
+                brushSettings(undo: { session.undoSmoothStroke() }, clear: { session.clearSmoothStrokes() },
+                              canUndo: !session.smoothStrokes.isEmpty)
+                HStack {
+                    Text("Strength").font(.footnote)
+                    Slider(value: $smoothStrength, in: 0.2...1).tint(Theme.blush)
+                }
+            }
+        }
+    }
+
+    /// Brush or rub out, brush size, and undo for each stroke.
+    private func brushSettings(undo: @escaping () -> Void, clear: @escaping () -> Void, canUndo: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Mode", selection: $eraserOn) {
+                Label("Paint", systemImage: "paintbrush").tag(false)
+                Label("Rub out", systemImage: "eraser.line.dashed").tag(true)
+            }
+            .pickerStyle(.segmented)
+            HStack {
+                Text("Size").font(.footnote)
+                Slider(value: $brushSize, in: 0...1).tint(Theme.blush)
+                Circle().fill(Theme.blush.opacity(0.6)).frame(width: brushPoints / 2.2, height: brushPoints / 2.2).frame(width: 30)
+            }
+            HStack {
+                Button(action: undo) { Label("Undo stroke", systemImage: "arrow.uturn.backward") }.disabled(!canUndo)
+                Spacer()
+                Button(role: .destructive, action: clear) { Label("Clear", systemImage: "xmark.circle") }.disabled(!canUndo)
+            }
+            .font(.footnote)
+            .buttonStyle(.bordered)
         }
     }
 
     private func featureRow(_ feature: EditFeature) -> some View {
         FeatureRow(feature: feature,
                    setting: Binding(get: { session.recipe[feature] },
-                                    set: { session.recipe[feature] = $0 }))
+                                    set: { value in
+                                        // Moving a slider always works: it switches its group back on if needed.
+                                        var r = session.recipe
+                                        r[feature] = value
+                                        if !r.isGroupEnabled(feature.group) { r.setGroup(feature.group, enabled: true) }
+                                        session.recipe = r
+                                    }))
     }
 
     // MARK: Suggestion from the user's habits

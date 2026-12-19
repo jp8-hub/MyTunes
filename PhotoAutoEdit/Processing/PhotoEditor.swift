@@ -47,9 +47,19 @@ enum PhotoEditor {
     }
 
     /// Applies every edit except erasing (see `erase`).
-    static func render(_ source: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe) -> CIImage {
+    static func render(_ source: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe,
+                       smoothStrokes: [BrushStroke] = []) -> CIImage {
         let extent = source.extent
         var image = source
+
+        // 0. The smoothing brush: the same texture-keeping smoothing as "Smooth skin", only where painted.
+        if smoothStrokes.contains(where: { !$0.isEraser }) {
+            let scale = analysis.faces.map(\.bounds.width).max() ?? max(extent.width, extent.height) * 0.15
+            let mask = MaskPainter(size: analysis.size).strokes(smoothStrokes).scaled(to: extent.size)
+                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .clampedToExtent().applyingGaussianBlur(sigma: Double(max(1, scale * 0.012))).cropped(to: extent)
+            image = smoothSkin(image, mask: mask, faceWidth: scale, strength: 1)
+        }
 
         // 1. Face colour and skin.
         if recipe.isGroupEnabled(.face) {
@@ -101,28 +111,7 @@ enum PhotoEditor {
                 [.ellipse(face.bounds.grown(by: 1.1))],
                 cutouts: eyeBoxes.map { .ellipse($0.grown(by: 1.8)) } + [.polygon(face.outerLips)],
                 feather: faceWidth * 0.04)
-            // Evens out blotches, pores and fine lines but keeps real edges (nose, brows,
-            // jaw): only areas where the blurred skin is close to the original get smoothed.
-            let clamped = image.clampedToExtent()
-            let even = clamped.applyingGaussianBlur(sigma: Double(faceWidth) * 0.012).cropped(to: extent)
-            let flatAreas = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
-                .applyingFilter("CIColorMatrix", parameters: [
-                    // Grey = how different (strongest channel-ish), stretched so edges become white.
-                    "inputRVector": CIVector(x: 3, y: 3, z: 3, w: 0),
-                    "inputGVector": CIVector(x: 3, y: 3, z: 3, w: 0),
-                    "inputBVector": CIVector(x: 3, y: 3, z: 3, w: 0),
-                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
-                ])
-                .applyingFilter("CIColorClamp")
-                .applyingFilter("CIColorInvert")
-                .applyingGaussianBlur(sigma: Double(max(1, faceWidth * 0.004)))
-                .cropped(to: extent)
-            let skinMask = skin.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: flatAreas])
-                .cropped(to: extent)
-            image = blend(even, over: image, mask: skinMask, strength: smooth)
-            // A touch of the original grain on top, so it doesn't look plastic.
-            let grain = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.4 * smooth])
-            image = blend(grain, over: image, mask: skinMask, strength: 1)
+            image = smoothSkin(image, mask: skin, faceWidth: faceWidth, strength: smooth)
         }
 
         let eyes = recipe.amount(.brightenEyes)
@@ -159,6 +148,32 @@ enum PhotoEditor {
         }
 
         return image
+    }
+
+    /// Evens out blotches, pores and fine lines inside `mask` but keeps real edges (nose, brows,
+    /// jaw): only areas where the blurred skin is close to the original get smoothed.
+    static func smoothSkin(_ input: CIImage, mask skin: CIImage, faceWidth: CGFloat, strength smooth: Double) -> CIImage {
+        let extent = input.extent
+        var image = input
+        let clamped = image.clampedToExtent()
+        let even = clamped.applyingGaussianBlur(sigma: Double(faceWidth) * 0.012).cropped(to: extent)
+        let flatAreas = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                "inputGVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                "inputBVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
+            ])
+            .applyingFilter("CIColorClamp")
+            .applyingFilter("CIColorInvert")
+            .applyingGaussianBlur(sigma: Double(max(1, faceWidth * 0.004)))
+            .cropped(to: extent)
+        let skinMask = skin.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: flatAreas])
+            .cropped(to: extent)
+        image = blend(even, over: image, mask: skinMask, strength: smooth)
+        // A touch of the original grain on top, so it doesn't look plastic.
+        let grain = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.4 * smooth])
+        return blend(grain, over: image, mask: skinMask, strength: 1)
     }
 
     // MARK: Lighting

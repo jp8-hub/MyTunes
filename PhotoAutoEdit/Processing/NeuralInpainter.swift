@@ -121,7 +121,10 @@ enum NeuralInpainter {
         // Add context: a square about twice the hole's size, kept inside the photo.
         let full = CGRect(x: 0, y: 0, width: hole.width, height: hole.height)
         var crops = boxes.map { box -> CGRect in
-            let side = min(max(box.width, box.height) * 2 + 48, max(full.width, full.height))
+            // Small things get plenty of surroundings; big ones less, so the model works closer to full detail.
+            let holeSide = max(box.width, box.height)
+            let context: CGFloat = holeSide > CGFloat(side) * 0.6 ? 1.45 : 2
+            let side = min(holeSide * context + 48, max(full.width, full.height))
             var crop = CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side)
             crop.origin.x = min(max(crop.minX, 0), max(0, full.width - side))
             crop.origin.y = min(max(crop.minY, 0), max(0, full.height - side))
@@ -171,9 +174,18 @@ enum NeuralInpainter {
             return nil
         }
 
-        let filled = CIImage(cvPixelBuffer: outBuffer)
+        var filled = CIImage(cvPixelBuffer: outBuffer)
             .transformed(by: toModel.inverted())
             .cropped(to: box)
+        // The model works at 800 × 800: a bigger area comes back softer than the photo around it.
+        // Sharpen it back so the fill doesn't look smudged.
+        let enlarge = box.width / s
+        if enlarge > 1.15 {
+            filled = filled.clampedToExtent()
+                .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: min(6, 1.2 * enlarge),
+                                                              kCIInputIntensityKey: min(0.7, 0.3 * enlarge)])
+            filled = filled.cropped(to: box)
+        }
         // Only the hole takes the model's pixels, with a soft edge.
         let soft = hole.cropped(to: box)
             .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, box.width / s * 2)])

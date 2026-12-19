@@ -6,6 +6,10 @@ import CoreImage
 struct BrushStroke: Equatable {
     var points: [CGPoint]
     var width: CGFloat
+    /// An eraser stroke takes away what earlier strokes painted.
+    var isEraser = false
+    /// How strongly this stroke applies (0...1), for the smoothing brush.
+    var strength: CGFloat = 1
 }
 
 /// Draws soft white-on-black masks (for example "just the eyes") that limit
@@ -41,6 +45,9 @@ struct MaskPainter {
         context.setLineJoin(.round)
         let w = CGFloat(width), h = CGFloat(height)
         for stroke in strokes where !stroke.points.isEmpty {
+            let grey = stroke.isEraser ? 0 : max(0, min(1, stroke.strength))
+            context.setStrokeColor(gray: grey, alpha: 1)
+            context.setFillColor(gray: grey, alpha: 1)
             let line = stroke.width * max(w, h)
             let points = stroke.points.map { CGPoint(x: $0.x * w, y: $0.y * h) }
             if points.count == 1 {

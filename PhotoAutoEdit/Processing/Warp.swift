@@ -88,6 +88,22 @@ enum Warper {
         var plan = plan
         if !keepsBackground { plan.mask = nil }
         let extent = image.extent.integral
+        if plan.legs == nil {
+            // Only the part of the photo the moves reach is turned into pixels and back: much faster
+            // than the whole photo, so slider changes show sharp right away.
+            var region = CGRect.null
+            for op in plan.ops { region = region.union(op.bounds) }
+            region = region.offsetBy(dx: extent.minX, dy: extent.minY).insetBy(dx: -8, dy: -8).intersection(extent).integral
+            guard !region.isNull, region.width > 2, region.height > 2 else { return image }
+            if region.width * region.height < extent.width * extent.height * 0.8 {
+                let shift = CGAffineTransform(translationX: -(region.minX - extent.minX), y: -(region.minY - extent.minY))
+                let ops = plan.ops.map { op -> WarpOp in var o = op; o.center = op.center.applying(shift); return o }
+                let local = CGRect(x: region.minX - extent.minX, y: region.minY - extent.minY, width: region.width, height: region.height)
+                guard let part = RGBABitmap(image: image, extent: region) else { return image }
+                let warped = warpLocal(part, ops: ops, mask: plan.mask?.cropped(to: local))
+                return warped.ciImage(at: region.origin).composited(over: image).cropped(to: image.extent)
+            }
+        }
         guard var bitmap = RGBABitmap(image: image, extent: extent) else { return image }
         if !plan.ops.isEmpty { bitmap = warpLocal(bitmap, ops: plan.ops, mask: plan.mask) }
         if let legs = plan.legs { bitmap = stretchRows(bitmap, legs: legs) }
@@ -328,6 +344,24 @@ extension CGVector {
 }
 
 extension MaskBitmap {
+    /// The part of the mask under `rect` (bottom-left image pixels), as a mask for an image of that size.
+    func cropped(to rect: CGRect) -> MaskBitmap {
+        let sx = CGFloat(width) / imageSize.width, sy = CGFloat(height) / imageSize.height
+        let x0 = max(0, Int((rect.minX * sx).rounded(.down)))
+        let x1 = min(width, max(x0 + 1, Int((rect.maxX * sx).rounded(.up))))
+        // Rows are top-left.
+        let y0 = max(0, Int(((imageSize.height - rect.maxY) * sy).rounded(.down)))
+        let y1 = min(height, max(y0 + 1, Int(((imageSize.height - rect.minY) * sy).rounded(.up))))
+        var out = [UInt8](repeating: 0, count: (x1 - x0) * (y1 - y0))
+        for y in y0..<y1 {
+            let src = y * width, dst = (y - y0) * (x1 - x0)
+            for x in x0..<x1 { out[dst + x - x0] = pixels[src + x] }
+        }
+        // The size the cropped mask stands for, matching the whole pixels that were kept.
+        let size = CGSize(width: CGFloat(x1 - x0) / sx, height: CGFloat(y1 - y0) / sy)
+        return MaskBitmap(width: x1 - x0, height: y1 - y0, pixels: out, imageSize: size)
+    }
+
     /// The mask (0...1) at a point given in top-left pixels of a `imageWidth` × `imageHeight` image,
     /// smoothly interpolated between mask pixels.
     @inline(__always)

@@ -16,6 +16,11 @@ struct FaceInfo {
 /// Body joints in image pixels (bottom-left origin).
 struct BodyInfo {
     var joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
+
+    /// Shoulders or hips were found, so body edits have something to hold on to.
+    var hasTorso: Bool {
+        [.leftShoulder, .rightShoulder, .leftHip, .rightHip].contains { joints[$0] != nil }
+    }
 }
 
 /// A small grey mask kept in memory so edges can be looked up quickly.
@@ -220,14 +225,14 @@ struct PhotoAnalysis {
 
         // 3. People with no body: run body pose on just that person, enlarged.
         for box in personBoxes where !bodies.contains(where: { body in
-            body.joints.count >= 4 && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
+            body.hasTorso && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
         }) {
             let padded = box.insetBy(dx: -box.width * 0.15, dy: -box.height * 0.08)
             guard let (cg, cropSize, map) = Self.crop(image, padded, long: 1000) else { continue }
             let request = VNDetectHumanBodyPoseRequest()
             guard Self.perform(request, on: cg) else { continue }
             if let best = (request.results ?? []).map({ Self.bodyInfo($0, cropSize: cropSize, map: map) })
-                .max(by: { $0.joints.count < $1.joints.count }), best.joints.count >= 3 {
+                .max(by: { $0.joints.count < $1.joints.count }), best.hasTorso {
                 bodies.append(best)
                 Diag.log("Found a body on a closer look: \(best.joints.count) joints")
             }
@@ -235,7 +240,7 @@ struct PhotoAnalysis {
 
         // 4. Still no usable body for a person: estimate shoulders and hips from the outline and face.
         for box in personBoxes where !bodies.contains(where: { body in
-            body.joints.count >= 4 && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
+            body.hasTorso && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
         }) {
             if let body = estimatedBody(in: box) { bodies.append(body); Diag.log("Estimated a body from the outline") }
         }
@@ -317,7 +322,10 @@ struct PhotoAnalysis {
             let box = Array(body.joints.values).boundingBox
             return (box.width + box.height) * CGFloat(min(body.joints.count, 12))
         }
-        return bodies.filter { $0.joints.count >= 4 }.max { score($0) < score($1) }
+        let usable = bodies.filter { $0.joints.count >= 4 }
+        // A body with shoulders or hips beats one where only the head was found.
+        let withTorso = usable.filter(\.hasTorso)
+        return (withTorso.isEmpty ? usable : withTorso).max { score($0) < score($1) }
     }
 }
 

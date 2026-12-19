@@ -62,6 +62,16 @@ enum Reshaper {
             }
         }
 
+        // Face height: chin down and hairline up (longer), or both towards the middle (shorter).
+        let height = value(.faceHeight)
+        if height != 0 {
+            ops.append(.pull(chin, toward: CGVector(dx: 0, dy: -1), by: height * fh * 0.07,
+                             inside: fh * 0.3, outside: fh * 0.25, along: fw * 0.45))
+            let top = CGPoint(x: centreX, y: face.bounds.maxY)
+            ops.append(.pull(top, toward: CGVector(dx: 0, dy: 1), by: height * fh * 0.06,
+                             inside: fh * 0.35, outside: fh * 0.3, along: fw * 0.55))
+        }
+
         // Jawline: pull the jaw corners in and up for a sharper line (or out for softer).
         let jaw = value(.jawline)
         if jaw != 0 {

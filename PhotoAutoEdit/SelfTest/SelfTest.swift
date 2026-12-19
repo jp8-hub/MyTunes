@@ -102,19 +102,27 @@ enum SelfTest {
                 for amount in feature.range.lowerBound < 0 ? [-1.0, 1.0] : [1.0] {
                     let r = SelfTest.recipe(feature, amount)
                     let plan = Reshaper.plan(for: analysis, recipe: r)
+                    let t = Date()
                     let edited = PhotoEditor.render(source, analysis: analysis, recipe: r)
-                    let d = SelfTest.diff(base, edited)
+                    guard let shown = PhotoEditor.makeUIImage(edited) else { continue }
+                    let ms = Int(-t.timeIntervalSinceNow * 1000)
+                    let d = SelfTest.diff(base, CIImage(image: shown) ?? edited)
                     let draft = SelfTest.diff(draftBase, PhotoEditor.render(draftSource, analysis: draftAnalysis, recipe: r))
                     best = max(best, min(d.changed, draft.changed * 4))
-                    line.append(String(format: "%+d: ops %d move %.0fpx, changed %d px (max diff %d) draft %d px", Int(amount * 100),
-                                       plan.ops.count + (plan.legs == nil ? 0 : 1), plan.maxShift, d.changed, d.maxDiff, draft.changed))
+                    line.append(String(format: "%+d: ops %d move %.0fpx, changed %d px (max diff %d), live render %d ms", Int(amount * 100),
+                                       plan.ops.count + (plan.legs == nil ? 0 : 1), plan.maxShift, d.changed, d.maxDiff, ms))
+                    _ = draft
                 }
-                if [.noseWidth, .faceWidth, .eyeSize, .doubleChin, .arms, .waist, .shoulders].contains(feature) {
+                if [.noseWidth, .faceWidth, .faceHeight, .eyeSize, .doubleChin, .arms, .waist, .shoulders].contains(feature) {
                     let r = SelfTest.recipe(feature, -1)
                     let plan = Reshaper.plan(for: analysis, recipe: r)
                     var box = CGRect.null
                     for op in plan.ops { box = box.union(op.bounds.insetBy(dx: op.bounds.width / 3, dy: op.bounds.height / 3)) }
                     SelfTest.save(name, feature.rawValue, [base, PhotoEditor.render(source, analysis: analysis, recipe: r)], focus: box)
+                }
+                // A body part that isn't in the photo (no waist in a head-and-shoulders shot) is offered nowhere: skip it.
+                if !available.contains(feature) && best == 0 && feature.group == .body {
+                    SelfTest.log("SKIP \(name) \(feature.rawValue): not in this photo"); continue
                 }
                 rec(feature.rawValue, best > 20, (available.contains(feature) ? "" : "[not offered] ") + line.joined(separator: " | "))
             }
@@ -131,6 +139,21 @@ enum SelfTest {
             rec("brush erase", inside.meanInMask > 3,
                 String(format: "%.1f s, mean change inside stroke %.1f, changed %d px, AI fill=%@", -t1.timeIntervalSinceNow,
                        inside.meanInMask, inside.changed, NeuralInpainter.lastFillUsedModel ? "yes" : "no"))
+            // Rubbing out the whole stroke again: nothing may be erased.
+            var rubOut = stroke; rubOut.isEraser = true; rubOut.width *= 1.6
+            let undone = PhotoEditor.erase(source, analysis: analysis, removePeople: false, strokes: [stroke, rubOut])
+            let left = SelfTest.diff(source, undone, mask: brushMask)
+            rec("brush rubbed out", left.changed < 50, "changed \(left.changed) px after rubbing the stroke out")
+            // Smoothing brush on the first face.
+            if let face = analysis.faces.first {
+                let c = CGPoint(x: face.bounds.midX / analysis.size.width, y: (face.bounds.midY - face.bounds.height * 0.15) / analysis.size.height)
+                let w = face.bounds.width / max(analysis.size.width, analysis.size.height)
+                let smooth = BrushStroke(points: [CGPoint(x: c.x - w * 0.3, y: c.y), CGPoint(x: c.x + w * 0.3, y: c.y)], width: w * 0.3, strength: 1)
+                let smoothed = PhotoEditor.render(source, analysis: analysis, recipe: SelfTest.recipe(nil, 0), smoothStrokes: [smooth])
+                let d = SelfTest.diff(base, smoothed, mask: MaskPainter(size: analysis.size).strokes([smooth]))
+                SelfTest.save(name, "smooth-brush", [base, smoothed], focus: face.bounds)
+                rec("smooth brush", d.meanInMask > 0.5, String(format: "mean change inside brush %.1f", d.meanInMask))
+            }
             if let others = analysis.otherPeopleMask {
                 let t2 = Date()
                 let erased = PhotoEditor.erase(source, analysis: analysis, removePeople: true, strokes: [])
@@ -170,7 +193,7 @@ enum SelfTest {
             _ = await wait(timeout: 20) { !session.isRendering }
         }
         // Brush in the editor.
-        session.addStroke(BrushStroke(points: [CGPoint(x: 0.6, y: 0.75), CGPoint(x: 0.8, y: 0.78)], width: 0.05))
+        session.addStrokes([BrushStroke(points: [CGPoint(x: 0.15, y: 0.2), CGPoint(x: 0.35, y: 0.22)], width: 0.05)])
         let erased = await wait(timeout: 60) { !session.isErasing && !session.isRendering }
         try? await Task.sleep(nanoseconds: 400_000_000)
         if let after = session.preview.flatMap({ CIImage(image: $0) }) {
@@ -215,11 +238,12 @@ enum SelfTest {
         log("[\(name)] my-tune flow shows \(shown.joined(separator: ", ")); note: \(session.appliedNote ?? "-")")
         for feature in [EditFeature.noseWidth, .waist, .arms] where session.available.contains(feature) {
             let old = session.recipe[feature]
-            session.recipe[feature] = FeatureSetting(enabled: true, amount: -1, option: old.option)
+            // Move well away from the value MyTune already set.
+            session.recipe[feature] = FeatureSetting(enabled: true, amount: old.amount < -0.4 ? 0.6 : -1, option: old.option)
             _ = await wait(timeout: 20) { !session.isRendering }
             try? await Task.sleep(nanoseconds: 300_000_000)
             let d = session.preview.flatMap { CIImage(image: $0) }.map { diff(before, $0) }
-            record("\(name) my-tune \(feature.rawValue) -100", (d?.changed ?? 0) > 20, "changed \(d?.changed ?? -1) px (group on: \(session.recipe.isGroupEnabled(feature.group)))")
+            record("\(name) my-tune \(feature.rawValue) moved", (d?.changed ?? 0) > 20, "changed \(d?.changed ?? -1) px (group on: \(session.recipe.isGroupEnabled(feature.group)))")
             session.recipe[feature] = old
             _ = await wait(timeout: 20) { !session.isRendering }
         }
