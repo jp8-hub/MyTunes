@@ -16,7 +16,7 @@ struct StyleView: View {
                     .padding(.horizontal, Theme.Space.xs)
                 ForEach(EditGroup.allCases) { group in groupCard(group) }
                 VStack(spacing: Theme.Space.m) {
-                    linkRow("Use MyTune directly in your Phone's Photos app", detail: "Straight from the Photos app you already use.",
+                    linkRow("Use MyTune directly in your phone's Photos app", detail: "Straight from the Photos app you already use.",
                             symbol: "photo.on.rectangle") { showPhotosGuide = true }
                     linkRow("Redo the 3-photo setup", detail: "Edit 3 new test photos and MyTune learns your style again.",
                             symbol: "arrow.triangle.2.circlepath") { confirmRedo = true }
