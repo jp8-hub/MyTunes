@@ -47,6 +47,7 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        SharedStore.trace("edit: opened")
         view.backgroundColor = Self.paper
         imageView.contentMode = .scaleAspectFit
         imageView.translatesAutoresizingMaskIntoConstraints = false
@@ -151,6 +152,7 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
 
     func startContentEditing(with contentEditingInput: PHContentEditingInput, placeholderImage: UIImage) {
         input = contentEditingInput
+        SharedStore.trace("edit: start, live \(contentEditingInput.mediaSubtypes.contains(.photoLive)), has file \(contentEditingInput.fullSizeImageURL != nil), tune \(SharedStore.recipeForNewPhoto() != nil), allowed \(SharedStore.mayUseExtension())")
         imageView.image = placeholderImage
         recipe = SharedStore.recipeForNewPhoto()
         for group in EditGroup.allCases { groups[group] = SharedStore.isAutoApplied(group) }
@@ -200,6 +202,7 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
             }.value
             guard !Task.isCancelled else { return }
             spinner.stopAnimating()
+            SharedStore.trace("edit: preview \(result != nil ? "ok" : "FAILED"), recognized \(result?.recognized == true)")
             guard let result else { status.text = "This photo couldn't be opened."; return }
             imageView.image = UIImage(cgImage: result.image)
             if isLive && groups[.body] != false && self.recipe?.isGroupEnabled(.body) == true {
@@ -219,6 +222,11 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
     }
 
     func finishContentEditing(completionHandler: @escaping (PHContentEditingOutput?) -> Void) {
+        SharedStore.trace("edit: Done tapped")
+        let completionHandler: (PHContentEditingOutput?) -> Void = { output in
+            SharedStore.trace("edit: saved \(output != nil ? "ok" : "FAILED")")
+            completionHandler(output)
+        }
         guard let input, let url = input.fullSizeImageURL, let recipe = currentRecipe else { completionHandler(nil); return }
         let output = PHContentEditingOutput(contentEditingInput: input)
         let saved = Saved(groups: Dictionary(uniqueKeysWithValues: groups.map { ($0.key.rawValue, $0.value) }), editMainPerson: editMainPerson)

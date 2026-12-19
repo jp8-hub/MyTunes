@@ -72,6 +72,7 @@ final class ShareViewController: UIViewController {
     }
 
     private func start() {
+        SharedStore.trace("share: opened, items \((extensionContext?.inputItems.count) ?? 0)")
         guard let recipe = SharedStore.recipeForNewPhoto() else {
             status.text = "Set up MyTune in the app first: edit your 3 test photos, then your tune works here too."
             closeButton.configuration?.title = "OK"
@@ -159,6 +160,7 @@ final class ShareViewController: UIViewController {
                 result = one == .saved(1) ? .saved(n + 1) : one
             }
             status.text = PhotoExport.message(for: result)
+            SharedStore.trace("share: saved \(result)")
             if case .saved = result {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 closeButton.configuration?.title = "Done"

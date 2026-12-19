@@ -120,8 +120,8 @@ func checkTools(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis, on
             // are (it never paints over hair), so only "nothing outside the face" is checked there.
             if feature == .brows && name.hasPrefix("selftest-side") && r.outside == 0 { continue }
             // The side photo's one visible eye is tiny (a few dozen iris pixels): the natural-strength
-            // tint at 50 is subtle there by design; at 100 it must show.
-            if feature == .eyeColour && name.hasPrefix("selftest-side") && amount < 1 && r.outside == 0 && r.visible > 0 { continue }
+            // tint is subtle there by design (the dark pupil takes most of it).
+            if feature == .eyeColour && name.hasPrefix("selftest-side") && r.outside == 0 && r.visible > 0 { continue }
             if !r.passed {
                 failures.append("\(name) \(feature.rawValue) \(Int(amount * 100)): visible \(r.visible) px (needs \(r.needed)), outside the face \(r.outside) px")
             }

@@ -11,6 +11,16 @@ enum SharedStore {
     static let extensionUsesKey = "extensionUses.v1"
 
     /// The shared defaults (the plain app defaults when the App Group isn't available, e.g. on a Mac).
+    /// A short trace of what the Photos extensions did (in the shared folder, numbers and steps
+    /// only, never photo content), so a failure on the phone can be read afterwards.
+    static func trace(_ step: String) {
+        guard let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return }
+        let url = folder.appendingPathComponent("extension-trace.log")
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(Bundle.main.bundleIdentifier ?? "?") \(step)\n"
+        let old = (try? Data(contentsOf: url)) ?? Data()
+        try? (old.suffix(40_000) + Data(line.utf8)).write(to: url)
+    }
+
     static let defaults: UserDefaults = {
         guard let shared = UserDefaults(suiteName: groupID) else { return .standard }
         // Once: bring over what the app saved before the App Group existed.

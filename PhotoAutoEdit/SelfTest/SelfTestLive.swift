@@ -52,23 +52,28 @@ extension SelfTest {
             }
             sampler.cancel()
             let seconds = -start.timeIntervalSinceNow
-            // Every edited frame must match the edited still moved the same way (the edit follows the face).
-            let editedKey = PhotoEditor.render(source, analysis: analysis, recipe: LiveTune.liveRecipe(recipe).recipe)
+            // Every edited frame must match the same frame edited with the true face position (the
+            // made-up motion), so codec differences cancel out: the edit follows the face.
+            let live = LiveTune.liveRecipe(recipe).recipe
+            var inputs: [Int: CGImage] = [:]
+            try? await LiveMovie.forEachFrame(movie) { frame, k in if k % 5 == 2 { inputs[k] = frame } }
             let box = analysis.faces.map(\.bounds).reduce(CGRect.null) { $0.union($1) }
                 .insetBy(dx: -20, dy: -20).intersection(source.extent)
             var worst = 0.0, editShows = 1e9, count = 0
             try? await LiveMovie.forEachFrame(out) { frame, k in
                 count += 1
-                guard k % 5 == 2 else { return }
+                guard let input = inputs[k] else { return }
                 let m = motion(k)
-                let truth = editedKey.transformed(by: m), plain = source.transformed(by: m)
-                let region = box.applying(m).insetBy(dx: 8, dy: 8).intersection(CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
+                let plain = CIImage(cgImage: input)
+                let size = plain.extent.size
+                let truth = PhotoEditor.render(plain, analysis: analysis.transformed(by: m, size: size), recipe: live)
+                let region = box.applying(m).insetBy(dx: 8, dy: 8).intersection(CGRect(origin: .zero, size: size))
                 let got = CIImage(cgImage: frame)
-                let off = meanDiff(got, truth, in: region), edit = meanDiff(truth, plain, in: region)
-                worst = max(worst, off); editShows = min(editShows, edit)
+                worst = max(worst, meanDiff(got, truth, in: region))
+                editShows = min(editShows, meanDiff(truth, plain, in: region))
             }
             let paired = await LiveExport.contentIdentifier(of: out) == id && LiveExport.contentIdentifier(ofPhoto: still) == id
-            let live = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            let plays = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
                 var finished = false
                 PHLivePhoto.request(withResourceFileURLs: [still, out], placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { photo, info in
                     guard !finished else { return }
@@ -76,9 +81,9 @@ extension SelfTest {
                     finished = true; done.resume(returning: photo != nil)
                 }
             }
-            let ok = count == frames && worst < 6 && editShows > worst * 1.5 && paired && live && steady && peak - before < 900 && seconds < 40
+            let ok = count == frames && worst < max(3, editShows * 0.4) && paired && plays && steady && peak - before < 900 && seconds < 40
             record("live \(name) Live Photo", ok, String(format: "%d/%d frames, edit follows the face within %.1f (edit itself %.1f), paired %@, plays %@, %.1f s, extra memory %.0f MB",
-                                                          count, frames, worst, editShows, paired ? "yes" : "NO", live ? "yes" : "NO", seconds, peak - before))
+                                                          count, frames, worst, editShows, paired ? "yes" : "NO", plays ? "yes" : "NO", seconds, peak - before))
         }
     }
 
