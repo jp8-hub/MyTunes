@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct PhotoAutoEditApp: App {
@@ -28,12 +29,18 @@ struct PhotoAutoEditApp: App {
             .tint(Theme.blush)
             .task {
                 // `-selftest`: check the whole photo pipeline on this phone, log it and quit.
+                let args = ProcessInfo.processInfo.arguments
+                // Test runs only: the phone must not lock in the middle (auto-lock is at most 5 minutes).
+                // Normal use never changes the idle timer.
+                let testRun = SelfTest.isRequested || args.contains(where: { $0.hasPrefix("-autosave") })
+                if testRun { UIApplication.shared.isIdleTimerDisabled = true }
+                defer { if testRun { UIApplication.shared.isIdleTimerDisabled = false } }
                 if SelfTest.isRequested {
                     await SelfTest.run()
+                    UIApplication.shared.isIdleTimerDisabled = false
                     exit(0)
                 }
                 Haptics.prepare()
-                let args = ProcessInfo.processInfo.arguments
                 if args.contains("-autosave-prepare") { await SelfTest.prepareKillTest() }
                 if args.contains("-autosave-check") { SelfTest.checkKillTest(); exit(0) }
                 #if DEBUG && targetEnvironment(simulator)

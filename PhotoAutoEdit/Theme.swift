@@ -13,6 +13,8 @@ enum Theme {
     /// Blush pink for the main actions and highlights.
     static let blush = Color(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255)
     /// Soft pink for gentle backgrounds.
+    /// Card borders and the lines between rows.
+    static let hairline = dynamic(light: (0xEC, 0xE7, 0xE8), dark: (0x3A, 0x35, 0x37))
     static let soft = dynamic(light: (0xF6, 0xE1, 0xE4), dark: (0x3B, 0x24, 0x2A))
     /// Warm white page background (#FAF7F6). Dark mode keeps the normal dark background.
     static let paper = Color(UIColor { traits in

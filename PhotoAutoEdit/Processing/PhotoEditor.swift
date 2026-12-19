@@ -335,6 +335,9 @@ enum PhotoEditor {
     }
 
     /// The eye's outline, its centre, width and opening height (nil when the landmarks are unusable).
+    /// Iris and pupil circles of the last eye-colour edit (for the self-test's checks).
+    nonisolated(unsafe) static var lastIrises: [(iris: CGRect, pupil: CGRect)] = []
+
     private struct Eye { var points: [CGPoint]; var centre: CGPoint; var width: CGFloat; var height: CGFloat; var pupil: CGPoint }
 
     private static func eyes(of face: FaceInfo) -> [Eye] {
@@ -467,32 +470,36 @@ enum PhotoEditor {
             }
         }
 
-        // Eye colour: only the iris (round, inside the eye opening); pupil, white of the eye and the
-        // shine are kept.
+        // Eye colour: only the iris ring. The iris is a circle around the pupil, cut by the eyelids
+        // (the eye opening). The pupil, the white of the eye, the lids and the shine stay exactly as
+        // they are; inside the iris only hue and saturation change, so its texture and light stay real.
         let eyeColour = recipe.amount(.eyeColour)
         if eyeColour > 0 {
             let shade = EditFeature.eyeColour.shade(recipe[.eyeColour].option)
             let open = eyeList.filter { $0.height > $0.width * 0.18 }
             if !open.isEmpty {
-                let irises = open.map { eye -> MaskPainter.Shape in
-                    let r = max(eye.width * 0.21, eye.height * 0.48)
-                    return .ellipse(CGRect(x: eye.pupil.x - r, y: eye.pupil.y - r, width: r * 2, height: r * 2))
-                }
-                let circle = painter.mask(irises, feather: max(0.5, fw * 0.004))
-                let opening = painter.mask(open.map { .polygon($0.points) }, feather: max(0.5, fw * 0.003))
-                // Dark-to-mid pixels are the iris; the white of the eye and the shine are too bright.
-                let notWhite = levels(luminance(image), -6, 2.2)
-                // The pupil stays as it is: a small disc in the middle of the iris.
-                let pupils = painter.mask(open.map { eye -> MaskPainter.Shape in
-                    let r = max(eye.width * 0.21, eye.height * 0.48) * 0.38
-                    return .ellipse(CGRect(x: eye.pupil.x - r, y: eye.pupil.y - r, width: r * 2, height: r * 2))
-                }, feather: max(0.5, fw * 0.004))
+                // Both eyes get the same iris size (the bigger eye's), so they match.
+                let r = open.map { max($0.width * 0.21, $0.height * 0.48) }.max() ?? 0
+                let irisRects = open.map { CGRect(x: $0.pupil.x - r, y: $0.pupil.y - r, width: r * 2, height: r * 2) }
+                let pupilRects = open.map { CGRect(x: $0.pupil.x - r * 0.36, y: $0.pupil.y - r * 0.36, width: r * 0.72, height: r * 0.72) }
+                lastIrises.append(contentsOf: zip(irisRects, pupilRects).map { ($0, $1) })
+                // A soft limbal edge (the iris fades into the white, as real eyes do).
+                let circle = painter.mask(irisRects.map { .ellipse($0.insetBy(dx: r * 0.06, dy: r * 0.06)) }, feather: max(0.6, r * 0.12))
+                // Hard at the lids: colour never spills onto the eyelid or lashes.
+                let opening = painter.mask(open.map { .polygon($0.points) }, feather: max(0.5, fw * 0.002))
+                    .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: max(0.5, r * 0.06)]).cropped(to: extent)
+                let pupils = painter.mask(pupilRects.map { .ellipse($0) }, feather: max(0.5, r * 0.08))
                 let notPupil = pupils.applyingFilter("CIColorInvert")
-                let mask = multiply(multiply(circle, opening), multiply(notWhite, notPupil)).cropped(to: extent)
-                let lifted = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.1])
-                let tinted = lifted.applyingFilter("CIColorMonochrome", parameters: [
-                    kCIInputColorKey: CIColor(red: shade.rgb.red, green: shade.rgb.green, blue: shade.rgb.blue), kCIInputIntensityKey: 1.0])
-                image = blend(tinted, over: image, mask: mask, strength: min(1, 0.65 + 0.45 * eyeColour))
+                // The white of the eye and the shine (catch lights) are bright: kept. Iris tones are below about 0.5.
+                let lum = luminance(image)
+                let notBright = levels(lum, -5, 3.0)
+                let mask = multiply(multiply(circle, opening), multiply(notBright, notPupil)).cropped(to: extent)
+                // Dark irises need a little light to show any colour; the texture stays (a gentle gamma, no flat fill).
+                let lifted = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.22 * eyeColour])
+                let tint = CIImage(color: CIColor(red: shade.rgb.red, green: shade.rgb.green, blue: shade.rgb.blue)).cropped(to: extent)
+                // Colour blend: hue and saturation from the shade, brightness from the eye itself.
+                let tinted = tint.applyingFilter("CIColorBlendMode", parameters: [kCIInputBackgroundImageKey: lifted]).cropped(to: extent)
+                image = blend(tinted, over: image, mask: mask, strength: 0.35 + 0.4 * eyeColour)
             }
         }
 

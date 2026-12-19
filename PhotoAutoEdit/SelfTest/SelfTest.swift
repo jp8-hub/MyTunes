@@ -68,6 +68,7 @@ enum SelfTest {
         await testSavedMatchesPreview()
         testRedoSetup()
         await testPersonLayer()
+        await testEyeColour()
         for name in ["selftest-group.jpg", "selftest-side-iphone.heic"] {
             if let url = Bundle.main.url(forResource: name, withExtension: nil), let image = UIImage(contentsOfFile: url.path) {
                 await testStress(name, image: image)
@@ -243,6 +244,75 @@ enum SelfTest {
     /// profile is left exactly as it was).
     /// Body edits move only the person: background pixels away from the person stay exactly as
     /// they were, and what a slimmer arm, waist or leg uncovers is filled from the clean plate.
+    /// Eye colour looks natural: only the iris changes (nothing outside it, not the pupil, not the
+    /// shine), its brightness and texture stay, and the colour really changes. Close-ups are saved.
+    private static func testEyeColour() async {
+        var urls = ["selftest-portrait.jpg"].compactMap { Bundle.main.url(forResource: $0, withExtension: nil) }
+        urls += privatePhotos
+        for url in urls {
+            let name = url.lastPathComponent.count > 18 ? String(url.lastPathComponent.prefix(8)) : url.lastPathComponent
+            let report = await Task.detached(priority: .userInitiated) { () -> [Result] in
+                autoreleasepool {
+                    guard let data = try? Data(contentsOf: url), let image = UIImage(data: data)?.resized(maxSide: 1600),
+                          let cg = image.cgImage else { return [] }
+                    let analysis = PhotoAnalysis.analyze(cg)
+                    guard !analysis.faces.isEmpty else { return [] }
+                    let source = CIImage(cgImage: cg)
+                    let base = PhotoEditor.render(source, analysis: analysis, recipe: SelfTest.recipe(nil, 0))
+                    var out: [Result] = []
+                    for (option, shadeName) in [(0, "blue"), (1, "green")] {
+                        PhotoEditor.lastIrises = []
+                        var recipe = SelfTest.recipe(nil, 0)
+                        recipe[.eyeColour] = FeatureSetting(enabled: true, amount: EditFeature.eyeColour.defaultSetting.amount > 0 ? EditFeature.eyeColour.defaultSetting.amount : 0.6, option: option)
+                        let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe)
+                        let irises = PhotoEditor.lastIrises
+                        guard !irises.isEmpty, let pa = RGBABitmap(image: base, extent: base.extent),
+                              let pb = RGBABitmap(image: edited, extent: base.extent) else {
+                            out.append(Result(name: "eye colour \(name) \(shadeName)", passed: true, detail: "eyes closed or too small: nothing changed")); continue
+                        }
+                        let w = pa.width, h = pa.height
+                        var outside = 0, irisPixels = 0, irisChange = 0.0, pupilLum = 0.0, pupilN = 0, shineWorst = 0, lumShift = 0.0
+                        func lum(_ p: [UInt8], _ o: Int) -> Double { 0.2126 * Double(p[o]) + 0.7152 * Double(p[o + 1]) + 0.0722 * Double(p[o + 2]) }
+                        for row in 0..<h {
+                            let y = CGFloat(h - 1 - row) + 0.5   // bitmap rows run top-down, Core Image y bottom-up
+                            for x in 0..<w {
+                                let pt = CGPoint(x: CGFloat(x) + 0.5, y: y)
+                                let o = (row * w + x) * 4
+                                let d = max(abs(Int(pa.pixels[o]) - Int(pb.pixels[o])), abs(Int(pa.pixels[o + 1]) - Int(pb.pixels[o + 1])),
+                                            abs(Int(pa.pixels[o + 2]) - Int(pb.pixels[o + 2])))
+                                func inside(_ r: CGRect, _ k: CGFloat) -> Bool {
+                                    let rr = r.width / 2 * k
+                                    return hypot(pt.x - r.midX, pt.y - r.midY) <= rr
+                                }
+                                let inIris = irises.contains { inside($0.iris, 1.12) }
+                                if !inIris { if d > 3 { outside += 1 }; continue }
+                                if irises.contains(where: { inside($0.pupil, 0.7) }) {
+                                    pupilLum += abs(lum(pb.pixels, o) - lum(pa.pixels, o)); pupilN += 1; continue
+                                }
+                                if lum(pa.pixels, o) > 200 { shineWorst = max(shineWorst, d); continue }   // catch light
+                                if irises.contains(where: { inside($0.iris, 0.85) }) {
+                                    irisPixels += 1; irisChange += Double(d)
+                                    lumShift += lum(pb.pixels, o) - lum(pa.pixels, o)
+                                }
+                            }
+                        }
+                        let meanChange = irisPixels > 0 ? irisChange / Double(irisPixels) : 0
+                        let meanLum = irisPixels > 0 ? lumShift / Double(irisPixels) : 0
+                        let pupil = pupilN > 0 ? pupilLum / Double(pupilN) : 0
+                        let passed = outside == 0 && pupil < 4 && shineWorst <= 6 && meanChange > 4 && abs(meanLum) < 30
+                        out.append(Result(name: "eye colour \(name) \(shadeName)", passed: passed,
+                                          detail: String(format: "outside iris %d px, pupil Δ %.1f, shine Δ %d, iris colour Δ %.1f, iris brightness %+.1f",
+                                                         outside, pupil, shineWorst, meanChange, meanLum)))
+                        let focus = irises.map(\.iris).reduce(CGRect.null) { $0.union($1) }
+                        SelfTest.save(name, "eye-colour-\(shadeName)", [base, edited], focus: focus)
+                    }
+                    return out
+                }
+            }.value
+            for r in report { record(r.name, r.passed, r.detail) }
+        }
+    }
+
     private static func testPersonLayer() async {
         var urls = ["selftest-portrait.jpg", "selftest-side.jpg"].compactMap { Bundle.main.url(forResource: $0, withExtension: nil) }
         urls += privatePhotos
@@ -354,7 +424,10 @@ enum SelfTest {
             if i % 3 == 0 { try? await Task.sleep(nanoseconds: UInt64.random(in: 1_000_000...16_000_000, using: &rng)) } else { await Task.yield() }
         }
         let tapped = -t0.timeIntervalSinceNow
-        let settled = await wait(timeout: 180) { !session.isAnalyzing && !session.isRendering && !session.isErasing }
+        var settled = await wait(timeout: 180) { !session.isAnalyzing && !session.isRendering && !session.isErasing && !session.isMakingPlate }
+        // The finished background plate starts one last render.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        settled = await wait(timeout: 60) { !session.isRendering } && settled
         try? await Task.sleep(nanoseconds: 600_000_000)
         sampler.cancel()
         let sampled = await sampler.value
@@ -363,7 +436,7 @@ enum SelfTest {
         var matches = false
         if let shown = session.preview.flatMap({ CIImage(image: $0) }) {
             let final = PhotoEditor.render(session.debugSource, analysis: session.debugAnalysis ?? PhotoAnalysis.analyze(CIContext().createCGImage(session.debugSource, from: session.debugSource.extent)!),
-                                           recipe: session.recipe, smoothStrokes: session.smoothStrokes)
+                                           recipe: session.recipe, smoothStrokes: session.smoothStrokes, cleanPlate: session.debugCleanPlate)
             let d = diff(final, shown)
             matches = Double(d.changed) < Double(final.extent.width * final.extent.height) * 0.002
             log("stress \(name): final preview differs in \(d.changed) px")

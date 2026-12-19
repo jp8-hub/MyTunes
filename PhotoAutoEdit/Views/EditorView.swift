@@ -55,7 +55,12 @@ struct WorkingBadge: View {
 
 struct EditorView: View {
     @ObservedObject var session: EditSession
+    @EnvironmentObject private var store: ProfileStore
     @State private var tab: EditorTab = .face
+    /// The section at the top of the tool list (follows scrolling; the buttons above jump to one).
+    @State private var visibleSection: EditorTab?
+    @State private var followingScroll = false
+    private static let sections: [EditorTab] = [.face, .body, .makeup, .background]
     /// The crop when the current drag began, and which corner is dragged (nil = moving).
     @State private var cropDragStart: CropSettings?
     @State private var cropHandle: Int?
@@ -104,32 +109,35 @@ struct EditorView: View {
                         if session.peopleThumbnails.count > 1, tab == .face || tab == .body {
                             personPicker
                         }
-                        Picker("Area", selection: $tab) {
-                            ForEach(EditorTab.allCases) { area in
-                                if area == .crop {
-                                    Image(systemName: "crop").accessibilityLabel("Crop").tag(area)
-                                } else {
-                                    Text(area.title).tag(area)
-                                }
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .tint(Theme.blush)
-                        .padding(.horizontal)
-                        .padding(.bottom, 10)
-
-                        ScrollView {
-                            Group {
-                                if let group = tab.group {
-                                    toolList(for: group)
-                                } else {
-                                    cropControls
-                                }
-                            }
+                        jumpBar
                             .padding(.horizontal)
-                            .padding(.bottom, 20)
+                            .padding(.bottom, 8)
+
+                        if tab == .crop {
+                            ScrollView {
+                                cropControls.padding(.horizontal).padding(.bottom, 20)
+                            }
+                        } else {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 26) {
+                                    ForEach(Self.sections) { section in
+                                        if let group = section.group {
+                                            toolSection(group).id(section)
+                                        }
+                                    }
+                                }
+                                .scrollTargetLayout()
+                                .padding(.horizontal)
+                                .padding(.top, 4)
+                                .padding(.bottom, 28)
+                            }
+                            .scrollPosition(id: $visibleSection, anchor: .top)
+                            .scrollDismissesKeyboard(.immediately)
+                            .onChange(of: visibleSection) { _, section in
+                                // Scrolling into a section lights up its button (without scrolling again).
+                                if let section, section != tab { followingScroll = true; tab = section }
+                            }
                         }
-                        .scrollDismissesKeyboard(.immediately)
                     }
                     .frame(height: panelHeight(geo.size.height))
                     .background(
@@ -145,8 +153,7 @@ struct EditorView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.88), value: toolsHidden)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: panelLevel)
         .onChange(of: tab) { _, newTab in
-            if newTab == .crop { resetZoom() }
-            if brushTool == .erase && newTab != .background || brushTool == .smooth && newTab != .face { brushTool = nil }
+            if newTab == .crop { resetZoom(); brushTool = nil }
         }
         .onChange(of: brushTool) { _, tool in
             // Painting needs the photo: make room for it.
@@ -598,20 +605,81 @@ struct EditorView: View {
     // MARK: Controls
 
 
+    /// Face · Body · Make-up · Background (and crop): tap to jump there. No sideways swiping.
+    private var jumpBar: some View {
+        HStack(spacing: 6) {
+            ForEach(Self.sections) { section in
+                let chosen = tab == section
+                Button {
+                    Haptics.tick()
+                    followingScroll = false
+                    withAnimation(.snappy(duration: 0.3)) {
+                        tab = section
+                        visibleSection = section
+                    }
+                } label: {
+                    Text(section.title)
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(chosen ? Theme.paper : Theme.ink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(chosen ? Theme.ink : Color(.secondarySystemGroupedBackground)))
+                        .overlay(Capsule().stroke(chosen ? Color.clear : Theme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+            Button {
+                Haptics.tick()
+                withAnimation(.snappy(duration: 0.3)) { tab = tab == .crop ? .face : .crop }
+            } label: {
+                Image(systemName: "crop")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(tab == .crop ? Theme.paper : Theme.ink)
+                    .frame(width: 40, height: 36)
+                    .background(Capsule().fill(tab == .crop ? Theme.ink : Color(.secondarySystemGroupedBackground)))
+                    .overlay(Capsule().stroke(tab == .crop ? Color.clear : Theme.hairline, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Crop")
+            .accessibilityAddTraits(tab == .crop ? .isSelected : [])
+        }
+    }
+
+    /// A brush's name with its icon tile, like the tool rows.
+    private func toolLabel(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.soft).frame(width: 32, height: 32)
+                .overlay(Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.blush))
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+        }
+        .padding(.vertical, 8)
+    }
+
+    /// One area: a big title with its MyTune switch, then its tools in a card.
+    private func toolSection(_ group: EditGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center) {
+                Text(group.title).font(.title2.weight(.bold)).foregroundStyle(Theme.ink)
+                Spacer()
+                Toggle(isOn: Binding(get: { session.recipe.isTuneOn(group) },
+                                     set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r; Haptics.toggle() })) {
+                    Text("MyTune").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                }
+                .fixedSize()
+                .tint(Theme.blush)
+                .accessibilityLabel("MyTune \(group.title.lowercased())")
+            }
+            toolList(for: group)
+        }
+    }
+
     /// All of an area's tools, one below the other, in clean cards.
     @ViewBuilder
     private func toolList(for group: EditGroup) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: Binding(get: { session.recipe.isTuneOn(group) },
-                                 set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r; Haptics.toggle() })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("MyTune \(group.title.lowercased())").font(.subheadline.weight(.semibold))
-                    Text(session.recipe.isTuneOn(group) ? "Your usual edits are on" : "Off: only what you change here")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .tint(Theme.blush)
-            .toolCard()
 
             if session.isAnalyzing {
                 HStack(spacing: 8) {
@@ -624,8 +692,8 @@ struct EditorView: View {
                 if !usable.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(Array(usable.enumerated()), id: \.element) { index, feature in
-                            if index > 0 { Divider().padding(.vertical, 2) }
-                            featureRow(feature, compact: true).padding(.vertical, 6)
+                            if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 44) }
+                            featureRow(feature, compact: true)
                         }
                     }
                     .toolCard()
@@ -659,7 +727,7 @@ struct EditorView: View {
                 eraserOn = false
                 if !on { pendingErase = [] }
             })) {
-                Label("Erase brush", systemImage: "eraser")
+                toolLabel("Erase brush", "eraser")
             }
             if brushTool == .erase {
                 brushSettings(undo: { if !pendingErase.isEmpty { pendingErase.removeLast() } },
@@ -694,7 +762,7 @@ struct EditorView: View {
                 brushTool = on ? .smooth : nil
                 eraserOn = false
             })) {
-                Label("Smooth brush", systemImage: "paintbrush.pointed")
+                toolLabel("Smooth brush", "hand.draw")
             }
             if brushTool == .smooth {
                 brushSettings(undo: { session.undoSmoothStroke() }, clear: { session.clearSmoothStrokes() },
@@ -731,7 +799,9 @@ struct EditorView: View {
     }
 
     private func featureRow(_ feature: EditFeature, compact: Bool = false) -> some View {
-        FeatureRow(feature: feature, compact: compact,
+        let learned: Int? = session.recipe.isTuneOn(feature.group) && session.autoRecipe?[feature].amount == session.recipe[feature].amount
+            && session.recipe[feature].amount != 0 ? store.profile?.learnedCount(feature) : nil
+        return FeatureRow(feature: feature, compact: compact, learned: learned,
                    setting: Binding(get: { session.recipe[feature] },
                                     set: { value in
                                         // Moving a slider changes only that edit. It never brings back the rest of the tune.
@@ -779,8 +849,9 @@ private extension View {
     /// A rounded, quiet card for a group of tools.
     func toolCard() -> some View {
         padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
     }
 }

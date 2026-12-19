@@ -53,10 +53,10 @@ struct StyleView: View {
             }
             Section {
                 Button { showPhotosGuide = true } label: {
-                    Label("Use MyTune in Photos", systemImage: "photo.stack")
+                    Label("Use MyTune directly in your phone's Photos app", systemImage: "photo.on.rectangle")
                 }
             } footer: {
-                Text("Tune any photo right from the Photos app, with Share or Edit.")
+                Text("Straight from the Photos app you already use.")
             }
             Section {
                 HStack(spacing: 14) {

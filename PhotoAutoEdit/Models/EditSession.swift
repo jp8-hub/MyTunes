@@ -275,6 +275,9 @@ final class EditSession: ObservableObject, Identifiable {
     /// For the self-test: the photo and analysis the preview is made from.
     var debugSource: CIImage { erasedSource ?? previewSource }
     var debugAnalysis: PhotoAnalysis? { analysis }
+    var debugCleanPlate: CIImage? { cleanPlate }
+    /// The background behind the person is still being worked out (the picture updates once more after).
+    var isMakingPlate: Bool { plateRunning }
 
     // MARK: Undo and redo
 

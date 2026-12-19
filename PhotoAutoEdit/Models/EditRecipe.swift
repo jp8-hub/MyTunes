@@ -55,6 +55,48 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    /// A symbol that says what the tool does, so it is easy to find again.
+    var symbol: String {
+        switch self {
+        case .smoothSkin: return "sparkles"
+        case .brightenEyes: return "light.max"
+        case .whitenTeeth: return "sparkle"
+        case .eyeColour: return "eye"
+        case .darkCircles: return "moon"
+        case .blemishes: return "bandage"
+        case .blush: return "face.smiling.inverse"
+        case .mascara: return "wand.and.stars"
+        case .lipColour: return "mouth.fill"
+        case .brows: return "eyebrow"
+        case .faceSize: return "arrow.up.left.and.arrow.down.right"
+        case .faceWidth: return "arrow.left.and.right"
+        case .faceHeight: return "arrow.up.and.down"
+        case .jawline: return "triangle"
+        case .chin: return "chevron.down"
+        case .doubleChin: return "person.crop.circle.badge.minus"
+        case .forehead: return "rectangle.topthird.inset.filled"
+        case .eyeSize: return "eye.circle"
+        case .noseWidth: return "nose"
+        case .noseLength: return "nose.fill"
+        case .lips: return "mouth"
+        case .neckWidth: return "person.bust"
+        case .shoulders: return "arrow.left.and.right.square"
+        case .arms: return "figure.strengthtraining.traditional"
+        case .upperArms: return "dumbbell"
+        case .waist: return "hourglass"
+        case .hips: return "figure.dress.line.vertical.figure"
+        case .legWidth: return "figure.walk"
+        case .lengthenLegs: return "ruler"
+        case .exposure: return "sun.max"
+        case .warmth: return "thermometer.sun"
+        case .contrast: return "circle.lefthalf.filled"
+        case .saturation: return "drop"
+        case .blurBackground: return "camera.aperture"
+        case .straighten: return "level"
+        case .removePeople: return "person.crop.circle.badge.xmark"
+        }
+    }
+
     var title: String {
         switch self {
         case .smoothSkin: return "Smooth skin"
@@ -184,8 +226,9 @@ extension EditFeature {
             return list([("Blonde", 0.62, 0.48, 0.32), ("Light brown", 0.45, 0.31, 0.21), ("Brown", 0.30, 0.20, 0.14),
                          ("Dark brown", 0.19, 0.13, 0.10), ("Black", 0.08, 0.075, 0.075)])
         case .eyeColour:
-            return list([("Blue", 0.25, 0.52, 0.85), ("Green", 0.30, 0.60, 0.38), ("Hazel", 0.58, 0.45, 0.22),
-                         ("Brown", 0.45, 0.27, 0.13), ("Grey", 0.55, 0.60, 0.66)])
+            // Natural iris tones (not neon): the photo's own light and texture stay, only the tint changes.
+            return list([("Blue", 0.36, 0.53, 0.70), ("Green", 0.42, 0.56, 0.40), ("Hazel", 0.56, 0.46, 0.28),
+                         ("Brown", 0.42, 0.28, 0.17), ("Grey", 0.53, 0.57, 0.61)])
         default: return []
         }
     }
