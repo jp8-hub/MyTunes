@@ -199,6 +199,11 @@ enum FaceMatch {
     static func me(_ faces: [Face], mine: [FaceSignature], notMine: [FaceSignature]) -> [Me] {
         guard !mine.isEmpty else { return faces.map { _ in .no } }
         let hairs = mine.compactMap(\.hair)
+        // How far each face's hair colour is from the user's (nil: unknown).
+        let hairDistance: [Float?] = faces.map { face in
+            guard let h = face.signature.hair, !hairs.isEmpty else { return nil }
+            return hairs.compactMap { FaceSignature.colourDistance(h, $0) }.min()
+        }
         let scores: [Float] = faces.map { face in
             let d = mine.map { face.signature.distance(to: $0) }.sorted()
             // The closest, softened by the next closest when there are several saved faces.
@@ -219,7 +224,14 @@ enum FaceMatch {
             let best = others.allSatisfy { scores[$0] > scores[i] }
             guard best else { return .no }
             let margin = others.map { scores[$0] - scores[i] }.min() ?? 1
-            if scores[i] < sureMe && margin > 0.04 { return .sure }
+            // Sure only when nothing speaks against it: with someone else in the photo, the hair must
+            // match too, and nobody else's hair may match clearly better. Otherwise MyTune asks.
+            var doubt = false
+            if !others.isEmpty, let mine = hairDistance[i] {
+                if mine > sameHair { doubt = true }
+                if others.contains(where: { j in hairDistance[j].map { $0 < mine - 0.04 } ?? false }) { doubt = true }
+            }
+            if scores[i] < sureMe && margin > 0.04 && !doubt { return .sure }
             if scores[i] < maybeMe { return .maybe }
             return .no
         }
