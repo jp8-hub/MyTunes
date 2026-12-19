@@ -12,11 +12,18 @@ final class ShareViewController: UIViewController {
     private let closeButton = UIButton(type: .system)
     private var work: Task<Void, Never>?
 
+    private static let blush = UIColor(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255, alpha: 1)
+    private static let paper = UIColor { $0.userInterfaceStyle == .dark ? .systemBackground : UIColor(red: 0xFA / 255, green: 0xF7 / 255, blue: 0xF6 / 255, alpha: 1) }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        titleLabel.text = "MyTune"
-        titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        view.backgroundColor = Self.paper
+        // "✦ MyTune" with a blush sparkle.
+        let title = NSMutableAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: "sparkles",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .bold))!.withTintColor(Self.blush, renderingMode: .alwaysOriginal)))
+        title.append(NSAttributedString(string: "  MyTune"))
+        titleLabel.attributedText = title
+        titleLabel.font = .systemFont(ofSize: 24, weight: .bold)
         titleLabel.textAlignment = .center
         status.font = .preferredFont(forTextStyle: .body)
         status.adjustsFontForContentSizeCategory = true
@@ -24,27 +31,36 @@ final class ShareViewController: UIViewController {
         status.numberOfLines = 0
         status.textAlignment = .center
         preview.contentMode = .scaleAspectFit
-        preview.layer.cornerRadius = 14
+        preview.layer.cornerRadius = 20
+        preview.layer.cornerCurve = .continuous
         preview.clipsToBounds = true
+        spinner.color = Self.blush
+        // While working: a quiet white Cancel; when done, it becomes a black Done.
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
-        config.baseBackgroundColor = UIColor(red: 0.74, green: 0.35, blue: 0.45, alpha: 1)
+        config.baseBackgroundColor = .secondarySystemBackground
+        config.baseForegroundColor = .label
         config.title = "Cancel"
         closeButton.configuration = config
+        closeButton.configurationUpdateHandler = { button in
+            let finished = button.configuration?.title != "Cancel"
+            button.configuration?.baseBackgroundColor = finished ? .label : .secondarySystemBackground
+            button.configuration?.baseForegroundColor = finished ? .systemBackground : .label
+        }
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [titleLabel, preview, spinner, status, closeButton])
         stack.axis = .vertical
-        stack.spacing = 16
+        stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
             preview.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.5),
             preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
-            closeButton.heightAnchor.constraint(equalToConstant: 50)
+            closeButton.heightAnchor.constraint(equalToConstant: 54)
         ])
         preview.isHidden = true
         start()

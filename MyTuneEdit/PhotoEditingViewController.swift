@@ -21,16 +21,46 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
 
     // MARK: Layout
 
+    private static let blush = UIColor(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255, alpha: 1)
+    private static let soft = UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x3B / 255, green: 0x24 / 255, blue: 0x2A / 255, alpha: 1)
+                                                                       : UIColor(red: 0xF6 / 255, green: 0xE1 / 255, blue: 0xE4 / 255, alpha: 1) }
+    private static let hairline = UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x3A / 255, green: 0x35 / 255, blue: 0x37 / 255, alpha: 1)
+                                                                           : UIColor(red: 0xEC / 255, green: 0xE7 / 255, blue: 0xE8 / 255, alpha: 1) }
+    private static let paper = UIColor { $0.userInterfaceStyle == .dark ? .systemBackground : UIColor(red: 0xFA / 255, green: 0xF7 / 255, blue: 0xF6 / 255, alpha: 1) }
+    private static let card = UIColor { $0.userInterfaceStyle == .dark ? .secondarySystemBackground : .white }
+
+    /// A soft rounded square with a blush symbol (like the app's tool tiles).
+    private static func tile(_ symbol: String) -> UIView {
+        let box = UIView()
+        box.backgroundColor = soft
+        box.layer.cornerRadius = 9
+        box.layer.cornerCurve = .continuous
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+        icon.tintColor = blush
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(icon)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([box.widthAnchor.constraint(equalToConstant: 32), box.heightAnchor.constraint(equalToConstant: 32),
+                                     icon.centerXAnchor.constraint(equalTo: box.centerXAnchor), icon.centerYAnchor.constraint(equalTo: box.centerYAnchor)])
+        return box
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = Self.paper
         imageView.contentMode = .scaleAspectFit
         imageView.translatesAutoresizingMaskIntoConstraints = false
         status.font = .preferredFont(forTextStyle: .footnote)
+        status.adjustsFontForContentSizeCategory = true
         status.textColor = .secondaryLabel
         status.numberOfLines = 0
         status.textAlignment = .center
-        mainPersonButton.setTitle("It's me: edit the main person", for: .normal)
+        var mainConfig = UIButton.Configuration.filled()
+        mainConfig.cornerStyle = .capsule
+        mainConfig.baseBackgroundColor = .label
+        mainConfig.baseForegroundColor = .systemBackground
+        mainConfig.title = "It's me: edit the main person"
+        mainPersonButton.configuration = mainConfig
         mainPersonButton.isHidden = true
         mainPersonButton.addAction(UIAction { [weak self] _ in
             self?.editMainPerson = true
@@ -38,37 +68,73 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
             self?.render()
         }, for: .touchUpInside)
 
+        // The four switches in one white card, with a thin line between the rows.
         let rows = UIStackView()
         rows.axis = .vertical
-        rows.spacing = 6
-        for group in EditGroup.allCases {
+        rows.spacing = 0
+        for (index, group) in EditGroup.allCases.enumerated() {
             let toggle = UISwitch()
-            toggle.onTintColor = UIColor(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255, alpha: 1)
+            toggle.onTintColor = Self.blush
             toggle.addAction(UIAction { [weak self] _ in
+                UISelectionFeedbackGenerator().selectionChanged()
                 self?.groups[group] = toggle.isOn
                 self?.render()
             }, for: .valueChanged)
             switches[group] = toggle
             let label = UILabel()
             label.text = group.title
-            let row = UIStackView(arrangedSubviews: [UIImageView(image: UIImage(systemName: group.systemImage)), label, UIView(), toggle])
-            row.spacing = 10
+            label.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+            label.adjustsFontForContentSizeCategory = true
+            let row = UIStackView(arrangedSubviews: [Self.tile(group.systemImage), label, UIView(), toggle])
+            row.spacing = 12
             row.alignment = .center
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 0)
             rows.addArrangedSubview(row)
+            if index < EditGroup.allCases.count - 1 {
+                let line = UIView()
+                line.backgroundColor = Self.hairline
+                line.translatesAutoresizingMaskIntoConstraints = false
+                line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                let holder = UIStackView(arrangedSubviews: [line])
+                holder.isLayoutMarginsRelativeArrangement = true
+                holder.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 44, bottom: 0, trailing: 0)
+                rows.addArrangedSubview(holder)
+            }
         }
-        let panel = UIStackView(arrangedSubviews: [status, mainPersonButton, rows])
+        let card = UIView()
+        card.backgroundColor = Self.card
+        card.layer.cornerRadius = 20
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.layer.borderColor = Self.hairline.resolvedColor(with: traitCollection).cgColor
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.05
+        card.layer.shadowRadius = 14
+        card.layer.shadowOffset = CGSize(width: 0, height: 6)
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(rows)
+        NSLayoutConstraint.activate([rows.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+                                     rows.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+                                     rows.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
+                                     rows.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4)])
+        let panel = UIStackView(arrangedSubviews: [status, mainPersonButton, card])
         panel.axis = .vertical
-        panel.spacing = 10
+        panel.spacing = 12
         panel.translatesAutoresizingMaskIntoConstraints = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.color = Self.blush
+        imageView.layer.cornerRadius = 16
+        imageView.layer.cornerCurve = .continuous
+        imageView.clipsToBounds = true
         view.addSubview(imageView)
         view.addSubview(panel)
         view.addSubview(spinner)
         NSLayoutConstraint.activate([
             imageView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            imageView.bottomAnchor.constraint(equalTo: panel.topAnchor, constant: -12),
+            imageView.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
+            imageView.bottomAnchor.constraint(equalTo: panel.topAnchor, constant: -16),
             panel.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
             panel.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
             panel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
@@ -186,4 +252,10 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
     var shouldShowCancelConfirmation: Bool { false }
 
     func cancelContentEditing() { renderTask?.cancel() }
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        UIFont.systemFont(ofSize: pointSize, weight: weight)
+    }
 }
