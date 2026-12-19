@@ -72,9 +72,12 @@ final class EditSession: ObservableObject, Identifiable {
         guard !plateRunning else { return }   // the running job starts the latest one when it ends
         plateRunning = true
         Task {
+            var first = true
             while true {
                 let wanted = self.plateGeneration
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                // The first plate starts right away; after that, wait for quick person changes to settle.
+                if !first { try? await Task.sleep(nanoseconds: 350_000_000) }
+                first = false
                 guard wanted == self.plateGeneration, let analysis = self.analysis else { continue }
                 let source = self.previewSource
                 let plate = await Task.detached(priority: .utility) {

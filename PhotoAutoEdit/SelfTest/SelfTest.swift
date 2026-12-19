@@ -51,6 +51,14 @@ enum SelfTest {
         let active = EditFeature.allCases.filter { mine.isActive($0) }.map { "\($0.rawValue) \(mine[$0].displayValueText)" }
         log("User profile: \(store.profile == nil ? "none" : "set"), groups on: \(EditGroup.allCases.map { "\($0.rawValue)=\(mine.isGroupEnabled($0))" }.joined(separator: " ")), autoApply \(store.autoApply), active: \(active.joined(separator: ", "))")
         let only = ProcessInfo.processInfo.arguments.contains("-only-new")
+        // `-userflow`: only the MyTune-applied editing flow on the two iPhone photos (quick check).
+        if ProcessInfo.processInfo.arguments.contains("-userflow") {
+            for name in ["selftest-group-iphone.heic", "selftest-side-iphone.heic"] {
+                if let url = Bundle.main.url(forResource: name, withExtension: nil), let data = try? Data(contentsOf: url),
+                   let image = UIImage(data: data) { await testUserFlow(name, image: image, recipe: mine) }
+            }
+            log("SELFTEST SUMMARY: \(results.filter(\.passed).count)/\(results.count) passed"); log("SELFTEST end"); return
+        }
         for name in photos where !only {
             // Loaded exactly like a photo from the picker: the file's bytes, then UIImage(data:).
             guard let url = Bundle.main.url(forResource: name, withExtension: nil),
@@ -725,6 +733,7 @@ enum SelfTest {
         guard await wait(timeout: 30, { !session.isAnalyzing && !session.isRendering && !session.isErasing }) else {
             record("\(name) editor", false, "analysis never finished"); return
         }
+        _ = await wait(timeout: 30) { !session.isRendering }   // the render the finished plate starts
         try? await Task.sleep(nanoseconds: 400_000_000)
         guard let before = session.preview.flatMap({ CIImage(image: $0) }) else { return }
         var tools: [EditFeature] = [.noseWidth, .faceWidth, .eyeSize, .doubleChin, .waist, .arms]
@@ -779,7 +788,7 @@ enum SelfTest {
     /// The user's real flow: a new photo gets their MyTune, then they move the nose slider and brush.
     private static func testUserFlow(_ name: String, image: UIImage, recipe: EditRecipe) async {
         let session = EditSession(image: image.resized(maxSide: 4096), recipe: recipe, isAutoEdit: true)
-        guard await wait(timeout: 60, { !session.isAnalyzing && !session.isRendering && !session.isErasing }) else {
+        guard await wait(timeout: 90, { !session.isAnalyzing && !session.isRendering && !session.isErasing && !session.isMakingPlate }) else {
             record("\(name) my-tune flow", false, "never finished (analyzing \(session.isAnalyzing) erasing \(session.isErasing))"); return
         }
         try? await Task.sleep(nanoseconds: 400_000_000)
@@ -790,9 +799,11 @@ enum SelfTest {
             let old = session.recipe[feature]
             // Move well away from the value MyTune already set.
             session.recipe[feature] = FeatureSetting(enabled: true, amount: old.amount < -0.4 ? 0.6 : -1, option: old.option)
-            _ = await wait(timeout: 20) { !session.isRendering }
+            let t = Date()
+            let done = await wait(timeout: 20) { !session.isRendering }
             try? await Task.sleep(nanoseconds: 300_000_000)
             let d = session.preview.flatMap { CIImage(image: $0) }.map { diff(before, $0) }
+            log("[\(name)] my-tune \(feature.rawValue): \(old.amount) → \(session.recipe[feature].amount), settled \(done) in \(String(format: "%.1f", -t.timeIntervalSinceNow)) s, rendering \(session.isRendering), plate pending \(session.isMakingPlate), person \(session.selectedPerson.map(String.init) ?? "-")")
             record("\(name) my-tune \(feature.rawValue) moved", (d?.changed ?? 0) > 20, "changed \(d?.changed ?? -1) px (group on: \(session.recipe.isGroupEnabled(feature.group)))")
             session.recipe[feature] = old
             _ = await wait(timeout: 20) { !session.isRendering }

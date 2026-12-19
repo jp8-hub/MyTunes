@@ -483,6 +483,7 @@ enum PhotoEditor {
                 let irisRects = open.map { CGRect(x: $0.pupil.x - r, y: $0.pupil.y - r, width: r * 2, height: r * 2) }
                 let pupilRects = open.map { CGRect(x: $0.pupil.x - r * 0.36, y: $0.pupil.y - r * 0.36, width: r * 0.72, height: r * 0.72) }
                 lastIrises.append(contentsOf: zip(irisRects, pupilRects).map { ($0, $1) })
+                if lastIrises.count > 16 { lastIrises.removeFirst(lastIrises.count - 16) }   // never grows
                 // A soft limbal edge (the iris fades into the white, as real eyes do).
                 let circle = painter.mask(irisRects.map { .ellipse($0.insetBy(dx: r * 0.06, dy: r * 0.06)) }, feather: max(0.6, r * 0.12))
                 // Hard at the lids: colour never spills onto the eyelid or lashes.
