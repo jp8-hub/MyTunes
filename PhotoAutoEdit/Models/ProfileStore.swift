@@ -8,19 +8,33 @@ final class ProfileStore: ObservableObject {
     private static let groupsKey = "autoApplyGroups.v1"
     private static let habitsKey = "habitRecords.v1"
     private static let nameKey = "userName.v1"
-    private static let myFacesKey = "myFacePrints.v1"
+    private static let myFacesKey = "myFaceSignatures.v2"
+    private static let notMyFacesKey = "notMyFaceSignatures.v2"
 
-    /// Prints of the user's own face (from the photos they edited), so several-photo editing can
-    /// pick them out. Kept on the phone only; never a photo, only Vision's numbers.
-    var myFacePrints: [Data] { UserDefaults.standard.array(forKey: Self.myFacesKey) as? [Data] ?? [] }
+    /// The user's own face, as numbers (from the setup photos, the photos they edited and the faces
+    /// they confirmed), so several-photo editing can pick them out. Kept on the phone only; never a
+    /// photo. Keeps learning: the newest 30 are kept.
+    var myFaces: [FaceSignature] { (SharedStore.defaults.array(forKey: Self.myFacesKey) as? [Data] ?? []).compactMap(FaceSignature.init(archive:)) }
+    /// Faces the user said are not them.
+    var notMyFaces: [FaceSignature] { (SharedStore.defaults.array(forKey: Self.notMyFacesKey) as? [Data] ?? []).compactMap(FaceSignature.init(archive:)) }
 
-    func addMyFace(_ print: Data?) {
-        guard let print else { return }
-        UserDefaults.standard.set(Array((myFacePrints + [print]).suffix(12)), forKey: Self.myFacesKey)
+    func addMyFace(_ signature: Data?) { append(signature, key: Self.myFacesKey, keep: 30) }
+    func addNotMyFace(_ signature: Data?) { append(signature, key: Self.notMyFacesKey, keep: 30) }
+
+    private func append(_ data: Data?, key: String, keep: Int) {
+        guard let data else { return }
+        let old = SharedStore.defaults.array(forKey: key) as? [Data] ?? []
+        SharedStore.defaults.set(Array((old + [data]).suffix(keep)), forKey: key)
+    }
+
+    /// Forgets the saved faces (with "Redo setup" once the new tune is done).
+    func clearFaces() {
+        SharedStore.defaults.removeObject(forKey: Self.myFacesKey)
+        SharedStore.defaults.removeObject(forKey: Self.notMyFacesKey)
     }
 
     /// The user's first name, if they gave one. Kept on the phone only.
-    @Published var userName: String { didSet { UserDefaults.standard.set(userName, forKey: Self.nameKey) } }
+    @Published var userName: String { didSet { SharedStore.defaults.set(userName, forKey: Self.nameKey) } }
 
     /// "Johanna's Tune" when a name is set, otherwise "MyTune": for the user's own saved style.
     var styleTitle: String {
@@ -54,7 +68,7 @@ final class ProfileStore: ObservableObject {
     }
 
     init() {
-        let defaults = UserDefaults.standard
+        let defaults = SharedStore.defaults
         userName = defaults.string(forKey: Self.nameKey) ?? ""
         if let data = defaults.data(forKey: Self.profileKey),
            let decoded = try? JSONDecoder().decode(EditRecipe.self, from: data) {
@@ -88,10 +102,40 @@ final class ProfileStore: ObservableObject {
         return recipe
     }
 
-    func reset() { profile = nil; habitRecords = []; UserDefaults.standard.removeObject(forKey: Self.myFacesKey) }
+    func reset() { profile = nil; habitRecords = []; clearFaces() }
+
+    // MARK: Redo setup
+
+    private static let redoKey = "redoSetupBackup.v1"
+    /// The user is redoing the 3-photo setup. The old tune stays in use (and comes back on
+    /// Cancel) until the 3 new photos are done.
+    @Published private(set) var isRedoingSetup = SharedStore.defaults.data(forKey: "redoSetupBackup.v1") != nil
+
+    func startRedo() {
+        guard !isRedoingSetup else { return }
+        let backup = (try? JSONEncoder().encode(habitRecords)) ?? Data()
+        SharedStore.defaults.set(backup, forKey: Self.redoKey)
+        isRedoingSetup = true
+        habitRecords = []
+    }
+
+    /// Back to the old tune and its habits, as if the redo never started.
+    func cancelRedo() {
+        if let data = SharedStore.defaults.data(forKey: Self.redoKey),
+           let old = try? JSONDecoder().decode([HabitRecord].self, from: data) { habitRecords = old }
+        SharedStore.defaults.removeObject(forKey: Self.redoKey)
+        isRedoingSetup = false
+    }
+
+    /// The 3 new photos are done: the new tune replaces the old one.
+    func finishRedo(with newProfile: EditRecipe) {
+        profile = newProfile
+        SharedStore.defaults.removeObject(forKey: Self.redoKey)
+        isRedoingSetup = false
+    }
 
     private func save() {
-        let defaults = UserDefaults.standard
+        let defaults = SharedStore.defaults
         if let profile, let data = try? JSONEncoder().encode(profile) {
             defaults.set(data, forKey: Self.profileKey)
         } else {

@@ -7,15 +7,23 @@ struct PhotoAutoEditApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                if store.profile == nil {
-                    SetupView()
-                } else {
-                    HomeView()
+            ZStack {
+                Group {
+                    if store.profile == nil || store.isRedoingSetup {
+                        SetupView()
+                    } else {
+                        HomeView()
+                    }
+                }
+                // Its own layer over the whole window, independent of the app's layout below (which
+                // settles its safe areas and bars while the splash shows): the logo never moves.
+                if showSplash {
+                    SplashView(done: { showSplash = false })
+                        .ignoresSafeArea()
+                        .zIndex(1)
                 }
             }
             .environmentObject(store)
-            .overlay { if showSplash { SplashView(done: { showSplash = false }) } }
             // Switches and highlights use blush; everything else stays in clean system styling.
             .tint(Theme.blush)
             .task {
@@ -40,18 +48,22 @@ struct SplashView: View {
     @State private var leaving = false
 
     var body: some View {
-        ZStack {
-            Color("LaunchBackground")
+        GeometryReader { geo in
+            // The system launch screen centres the logo on the whole screen, at its natural size.
             Image("LaunchLogo")
-                .scaleEffect(leaving ? 1.06 : 1)
+                .interpolation(.high)
+                .scaleEffect(leaving ? 1.04 : 1)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
+        .background(Color("LaunchBackground"))
         .ignoresSafeArea()
+        .compositingGroup()
         .opacity(leaving ? 0 : 1)
         .allowsHitTesting(!leaving)
         .task {
             try? await Task.sleep(nanoseconds: 1_100_000_000)
-            withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.55)) { leaving = true }
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            withAnimation(.easeInOut(duration: 0.5)) { leaving = true }
+            try? await Task.sleep(nanoseconds: 550_000_000)
             done()
         }
     }

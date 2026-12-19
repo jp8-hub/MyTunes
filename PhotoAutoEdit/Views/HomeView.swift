@@ -163,8 +163,15 @@ struct PhotoResultView: View {
                     .accessibilityLabel("Share")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Saving…" : "Save") { save() }
-                        .disabled(isSaving || isSharing || session.isAnalyzing)
+                    // A clear, filled button: it must never look disabled when it isn't.
+                    Button { save() } label: {
+                        Text(isSaving ? "Saving…" : "Save").font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.blush)
+                    .foregroundStyle(.white)
+                    .buttonBorderShape(.capsule)
+                    .disabled(isSaving || isSharing || session.isAnalyzing)
                 }
             }
             .alert(savedMessage ?? "", isPresented: Binding(get: { savedMessage != nil },
@@ -223,11 +230,15 @@ struct PhotoResultView: View {
     private func save() {
         isSaving = true
         Task {
-            if let image = await session.renderFullSize() {
-                UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-                savedMessage = "Saved to your Photos."
+            // The real result: permission asked, the file written with its date, place and HDR,
+            // and only "Saved" when Photos really has it.
+            if let file = await session.exportFile() {
+                let result = await PhotoExport.saveToPhotos([file])
+                savedMessage = PhotoExport.message(for: result)
+                if case .saved = result { Haptics.success() }
+                try? FileManager.default.removeItem(at: file)
             } else {
-                savedMessage = "Sorry, the photo couldn't be saved."
+                savedMessage = "Sorry, the photo couldn't be prepared. Please try again."
             }
             isSaving = false
         }

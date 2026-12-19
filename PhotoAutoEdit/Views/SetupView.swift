@@ -52,6 +52,13 @@ struct SetupView: View {
                 }
             }
             .background(Theme.paper)
+            .toolbar {
+                if store.isRedoingSetup && session == nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { store.cancelRedo() }
+                    }
+                }
+            }
             .navigationTitle("Test photo \(min(finished.count + 1, photoCount)) of \(photoCount)")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -102,7 +109,7 @@ struct SetupView: View {
                         .submitLabel(.done)
                         .multilineTextAlignment(.center)
                         .padding(.vertical, 12)
-                        .background(.white.opacity(0.7), in: Capsule())
+                        .background(Color(.secondarySystemBackground).opacity(0.85), in: Capsule())
                         .padding(.horizontal, 60)
                         .padding(.top, 22)
                 }
@@ -114,7 +121,7 @@ struct SetupView: View {
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .background(Color(.secondarySystemBackground).opacity(0.85), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .padding(.horizontal, 24)
                 .padding(.top, 28)
 
@@ -127,7 +134,7 @@ struct SetupView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 17)
-                    .background(Theme.ink, in: Capsule())
+                    .background(Theme.blush, in: Capsule())
                 }
                 .disabled(isLoading)
                 .padding(.horizontal, 24)
@@ -206,7 +213,8 @@ struct SetupView: View {
         if finished.count >= photoCount {
             var profile = EditRecipe.learned(from: finished)
             profile.lookTarget = LookMatcher.target(from: Array(zip(finished, looks)).map { (recipe: $0.0, look: $0.1) })
-            store.profile = profile
+            if store.isRedoingSetup { store.finishRedo(with: profile) } else { store.profile = profile }
+            Haptics.reveal()
         }
     }
 }

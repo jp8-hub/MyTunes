@@ -9,6 +9,8 @@ import UIKit
 final class EditSession: ObservableObject, Identifiable {
     let id = UUID()
     let original: UIImage
+    /// Date, place, camera details and HDR of the picked file, for the saved copy.
+    var origin: PhotoOrigin?
     private let previewSource: CIImage
     private var analysis: PhotoAnalysis?
     /// The analysis with everyone in it; `analysis` is the same, focused on the chosen person.
@@ -218,7 +220,9 @@ final class EditSession: ObservableObject, Identifiable {
     static func load(from item: PhotosPickerItem, recipe: EditRecipe, isAutoEdit: Bool = false) async -> EditSession? {
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data) else { return nil }
-        return EditSession(image: image.resized(maxSide: 4096), recipe: recipe, isAutoEdit: isAutoEdit)
+        let session = EditSession(image: image.resized(maxSide: 4096), recipe: recipe, isAutoEdit: isAutoEdit)
+        session.origin = PhotoOrigin(data: data)
+        return session
     }
 
     func dismissAppliedNote() { appliedNote = nil }
@@ -337,10 +341,10 @@ final class EditSession: ObservableObject, Identifiable {
     func editedFacePrint() async -> Data? {
         guard let analysis, let face = analysis.faces.max(by: { $0.bounds.width < $1.bounds.width }) else { return nil }
         let source = previewSource
+        let mask = analysis.personBitmap
         return await Task.detached(priority: .utility) { () -> Data? in
-            guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent),
-                  let print = FacePrints.print(of: face, in: cg) else { return nil }
-            return FacePrints.archive(print)
+            guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
+            return FacePrints.signature(of: face, in: cg, mask: mask)?.archived()
         }.value
     }
 
@@ -459,8 +463,11 @@ final class EditSession: ObservableObject, Identifiable {
         guard removePeople || !strokes.isEmpty else { isErasing = false; scheduleRender(); return }
         isEraseRunning = true
         Task {
-            let erased = await Task.detached(priority: .userInitiated) {
-                autoreleasepool { PhotoEditor.erase(source, analysis: analysis, removePeople: removePeople, strokes: strokes) }
+            let (erased, good) = await Task.detached(priority: .userInitiated) { () -> (CIImage, Bool) in
+                autoreleasepool {
+                    let image = PhotoEditor.erase(source, analysis: analysis, removePeople: removePeople, strokes: strokes)
+                    return (image, PhotoEditor.lastEraseLooksGood)
+                }
             }.value
             self.isEraseRunning = false
             guard wanted == self.eraseGeneration else {
@@ -469,6 +476,7 @@ final class EditSession: ObservableObject, Identifiable {
                 return
             }
             Diag.log("Erase done: people \(removePeople), strokes \(strokes.count)")
+            if !good { self.appliedNote = "Erasing doesn't work well here: the area is too big to fill convincingly. Try a smaller brush area." }
             self.erasedSource = erased
             self.draft = nil
             self.isErasing = false
@@ -583,31 +591,43 @@ final class EditSession: ObservableObject, Identifiable {
         if wanted == generation { isRendering = false }
     }
 
-    /// Renders the edits at full resolution.
+    /// Renders the edits at full resolution, exactly as the preview shows them: the same people,
+    /// joints and outlines (the preview's analysis, scaled up) and the same erase fill (the
+    /// preview's, scaled up into the erased areas only). No second analysis, so less memory and
+    /// no surprises. The photo is at most 4096 px on its long side, even from a 48 MP camera.
     func renderFullSize() async -> UIImage? {
-        let recipe = recipe, strokes = strokes, crop = crop, smooth = smoothStrokes
-        let chosen = selectedPerson.flatMap { fullAnalysis?.normalizedCentre(of: $0) }
-        let centres = focusCentres
-        guard let source = CIImage(image: original) else { return nil }
-        return await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
-            var analysis = PhotoAnalysis.analyze(cg)
-            // The same person as in the preview: the one at the same place in the photo.
-            if let centres, centres.isEmpty || analysis.people.count > 1 {
-                analysis = analysis.focused(onCentres: centres)
-            } else if let chosen, let index = analysis.personIndex(nearest: chosen) { analysis = analysis.focused(on: index) }
-            let base = CIImage(cgImage: cg)
-            let erased = PhotoEditor.erase(base, analysis: analysis, removePeople: recipe.isActive(.removePeople), strokes: strokes)
-            let edited = PhotoEditor.render(erased, analysis: analysis, recipe: recipe, smoothStrokes: smooth)
-            return PhotoEditor.makeUIImage(crop.apply(to: edited))
+        guard let cg = await renderFullSizeImage() else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    func renderFullSizeImage() async -> CGImage? {
+        let recipe = recipe, crop = crop, smooth = smoothStrokes
+        guard let analysis, let source = CIImage(image: original) else { return nil }
+        let preview = previewSource, erased = erasedSource
+        return await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            autoreleasepool {
+                guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
+                let base = CIImage(cgImage: cg)
+                let factor = base.extent.width / max(preview.extent.width, 1)
+                let full = analysis.scaled(by: factor)
+                var photo = base
+                if let erased { photo = PhotoEditor.upscaledErase(original: base, preview: preview, erased: erased) }
+                let edited = PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth)
+                let out = crop.apply(to: edited)
+                return PhotoEditor.context.createCGImage(out, from: out.extent, format: .RGBA8,
+                                                         colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+            }
         }.value
     }
 
-    /// Renders at full size and writes a JPEG to a temporary file, for sharing.
+    /// Renders at full size and writes the file (HEIC or JPEG, with the photo's date, place and HDR).
     func exportFile() async -> URL? {
-        guard let image = await renderFullSize(), let data = image.jpegData(compressionQuality: 0.92) else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("MyTune-\(Int(Date().timeIntervalSince1970)).jpg")
-        do { try data.write(to: url); return url } catch { return nil }
+        guard let image = await renderFullSizeImage() else { return nil }
+        let origin = origin, rect = crop.isCropped ? crop.rect : nil
+        return await Task.detached(priority: .userInitiated) {
+            PhotoExport.write(image, origin: origin, crop: rect, to: FileManager.default.temporaryDirectory,
+                              name: "MyTune-\(Int(Date().timeIntervalSince1970))")
+        }.value
     }
 }
 

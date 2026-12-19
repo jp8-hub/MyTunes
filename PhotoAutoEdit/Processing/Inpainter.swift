@@ -324,7 +324,9 @@ enum PatchMatchFill {
                         }
                     }
                     guard count > 0 else { continue }
-                    let cost = sum / count + nearness * Float((sx - tx) * (sx - tx) + (sy - ty) * (sy - ty))
+                    // Up or down costs much more than sideways: scenes are layered (sky, sea, sand), and
+                    // copying from another height makes sand climb into the sea.
+                    let cost = sum / count + nearness * Float((sx - tx) * (sx - tx) + 6 * (sy - ty) * (sy - ty))
                     if cost < bestCost { bestCost = cost; best = s }
                 }
                 if best >= 0 {
@@ -484,7 +486,7 @@ enum PatchMatchFill {
                 let s = Int(nnf[t])
                 let ddx = s % w - t % w, ddy = s / w - t / w
                 dist[t] = distance(img, w: w, h: h, tx: t % w, ty: t / w, sx: s % w, sy: s / w, limit: .infinity)
-                    + nearness * Float(ddx * ddx + ddy * ddy)
+                    + nearness * Float(ddx * ddx + 6 * ddy * ddy)
             }
             for iteration in 0..<iterations {
                 let forward = iteration % 2 == 0
@@ -499,7 +501,7 @@ enum PatchMatchFill {
                         guard sx >= 0, sy >= 0, sx < w, sy < h else { return }
                         let s = sy * w + sx
                         guard valid[s], s != best else { return }
-                        let penalty = nearness * Float((sx - tx) * (sx - tx) + (sy - ty) * (sy - ty))
+                        let penalty = nearness * Float((sx - tx) * (sx - tx) + 6 * (sy - ty) * (sy - ty))
                         guard penalty < bestDist else { return }
                         let d = distance(img, w: w, h: h, tx: tx, ty: ty, sx: sx, sy: sy, limit: bestDist - penalty) + penalty
                         if d < bestDist { bestDist = d; best = s }

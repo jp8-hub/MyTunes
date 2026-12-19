@@ -55,7 +55,9 @@ struct StyleView: View {
         .background(Theme.paper)
         .navigationTitle(store.styleTitle)
         .confirmationDialog("Start over with 3 new test photos?", isPresented: $confirmRedo, titleVisibility: .visible) {
-            Button("Redo setup", role: .destructive) { store.reset() }
+            Button("Redo setup") { store.startRedo() }
+        } message: {
+            Text("Your current tune stays until the 3 new photos are done, and you can cancel any time.")
         }
     }
 

@@ -57,16 +57,15 @@ struct FeatureRow: View {
         let old = setting.amount
         setting = FeatureSetting(enabled: true, amount: value, option: setting.option)
         // Reaching or crossing 0 gives a small haptic click, like other photo apps.
-        if old != 0 && (value == 0 || (old < 0) != (value < 0)) { Self.haptic.impactOccurred() }
+        if old != 0 && (value == 0 || (old < 0) != (value < 0)) { Haptics.tick() }
     }
 
     private func reset() {
         guard setting.amount != 0 else { return }
         setting = FeatureSetting(enabled: true, amount: 0, option: setting.option)
-        Self.haptic.impactOccurred()
+        Haptics.tick()
     }
 
-    private static let haptic = UIImpactFeedbackGenerator(style: .light)
 
     private var shadePicker: some View {
         let picked = feature.shade(setting.option).id

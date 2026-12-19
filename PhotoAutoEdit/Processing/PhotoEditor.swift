@@ -19,9 +19,19 @@ enum PhotoEditor {
     /// and only redoes it when the erase choices change.
     static func erase(_ source: CIImage, analysis: PhotoAnalysis, removePeople: Bool,
                       strokes: [BrushStroke]) -> CIImage {
+        lastEraseLooksGood = true
         var hole: CIImage?
         if removePeople, let others = analysis.otherPeopleMask {
-            hole = others
+            // A little wider all round (hair, motion blur), and further down for the shadow on the
+            // ground: a removed person must not leave a grey ghost of themselves behind.
+            let side = max(source.extent.width, source.extent.height)
+            let wider = others.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: side * 0.006])
+            var shadowed = wider
+            for k in [0.012, 0.024, 0.036] {
+                shadowed = wider.transformed(by: CGAffineTransform(translationX: 0, y: -side * k))
+                    .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: shadowed])
+            }
+            hole = shadowed.cropped(to: source.extent)
             // The finer all-people mask catches arms, hair and feet the per-person masks miss,
             // except around the main person.
             if let people = analysis.personMask, let main = analysis.mainPersonMask {
@@ -40,9 +50,22 @@ enum PhotoEditor {
         // Brushed areas may cover anyone; automatic removal never touches the main person.
         // Either way, the fill is never copied from people.
         let protect = strokes.isEmpty ? analysis.mainPersonMask : nil
-        if useNeuralFill, let filled = NeuralInpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect) {
-            return restoreTexture(filled, source: source, hole: hole.cropped(to: source.extent), protect: protect,
-                                  avoid: analysis.personMask)
+        if useNeuralFill, var filled = NeuralInpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect) {
+            let share = coverage(hole.cropped(to: source.extent))
+            if share > 0.04 {
+                // A big hole: the middle comes back as a soft grey shape. A second pass on the inner
+                // part, with the first fill around it as context, rebuilds it from real surroundings.
+                let side = max(source.extent.width, source.extent.height)
+                let inner = hole.cropped(to: source.extent)
+                    .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: side * 0.02])
+                if coverage(inner) > 0.005, let again = NeuralInpainter.fill(filled, hole: inner.cropped(to: source.extent), protect: protect) {
+                    filled = again
+                }
+            }
+            let result = restoreTexture(filled, source: source, hole: hole.cropped(to: source.extent), protect: protect,
+                                        avoid: analysis.personMask)
+            judgeErase(result, source: source, hole: hole.cropped(to: source.extent), share: share)
+            return result
         }
         return Inpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect, avoid: analysis.personMask)
     }
@@ -620,4 +643,71 @@ enum PhotoEditor {
         return UIImage(cgImage: cg)
     }
     #endif
+
+    private static let changedKernel = CIColorKernel(source: """
+        kernel vec4 changed(__sample a, __sample b) {
+            float d = max(max(abs(a.r - b.r), abs(a.g - b.g)), abs(a.b - b.b));
+            float v = clamp((d - 0.004) * 400.0, 0.0, 1.0);
+            return vec4(v, v, v, 1.0);
+        }
+        """)
+
+    /// The full-size photo with the preview's erase fill scaled up into the erased areas only, so
+    /// the saved photo shows exactly what the preview showed (and nothing is erased twice).
+    static func upscaledErase(original: CIImage, preview: CIImage, erased: CIImage) -> CIImage {
+        guard let kernel = changedKernel,
+              let changed = kernel.apply(extent: preview.extent, arguments: [preview, erased]) else { return original }
+        let sx = original.extent.width / preview.extent.width, sy = original.extent.height / preview.extent.height
+        let scale = CGAffineTransform(scaleX: sx, y: sy)
+        let mask = changed
+            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 2])
+            .applyingGaussianBlur(sigma: 1.5)
+            .cropped(to: preview.extent)
+            .transformed(by: scale)
+            .cropped(to: original.extent)
+        let fill = erased.transformed(by: scale).cropped(to: original.extent)
+        return fill.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: original, kCIInputMaskImageKey: mask])
+            .cropped(to: original.extent)
+    }
+
+    /// After erasing: was the result good? False when a big area was filled and it still stands
+    /// out from its surroundings (a ghost of the person): the app then says so honestly.
+    static var lastEraseLooksGood: Bool {
+        get { Thread.current.threadDictionary["MyTune.eraseGood"] as? Bool ?? true }
+        set { Thread.current.threadDictionary["MyTune.eraseGood"] = newValue }
+    }
+
+    /// Share of the picture that a mask covers (0...1).
+    static func coverage(_ mask: CIImage) -> Float {
+        var pixel = [Float](repeating: 0, count: 4)
+        let average = mask.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: mask.extent)])
+        context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: average.extent, format: .RGBAf, colorSpace: nil)
+        return pixel[0]
+    }
+
+    private static func judgeErase(_ result: CIImage, source: CIImage, hole: CIImage, share: Float) {
+        lastEraseLooksGood = true
+        guard share > 0.03 else { return }
+        let extent = source.extent
+        let side = max(extent.width, extent.height)
+        let ring = hole.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: side * 0.03])
+            .applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: hole.applyingFilter("CIColorInvert")])
+            .cropped(to: extent)
+        let inner = hole.applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: side * 0.01]).cropped(to: extent)
+        func meanColour(_ image: CIImage, in mask: CIImage) -> SIMD3<Float>? {
+            let area = coverage(mask)
+            guard area > 0.0005 else { return nil }
+            var pixel = [Float](repeating: 0, count: 4)
+            let product = image.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: mask]).cropped(to: extent)
+            let average = product.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: extent)])
+            context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: average.extent, format: .RGBAf, colorSpace: nil)
+            return SIMD3(pixel[0], pixel[1], pixel[2]) / area
+        }
+        guard let fill = meanColour(result, in: inner), let around = meanColour(source, in: ring) else { return }
+        let d = fill - around
+        let distance = (d * d).sum().squareRoot()
+        // Large and clearly different from what surrounds it: it will show.
+        lastEraseLooksGood = !(share > 0.12 || (share > 0.05 && distance > 0.12))
+        Diag.log(String(format: "Erase check: hole %.1f%%, fill vs around %.2f, good %@", share * 100, distance, lastEraseLooksGood ? "yes" : "no"))
+    }
 }

@@ -12,16 +12,28 @@ struct BatchView: View {
     let items: [PhotosPickerItem]
     let recipe: EditRecipe
     @EnvironmentObject private var store: ProfileStore
+    @Environment(\.dismiss) private var dismiss
+
+    /// One face found in one photo.
+    struct FoundFace {
+        var person: Int
+        /// The person's middle (0...1, bottom-left), to focus the edits on them.
+        var centre: CGPoint
+        /// The face's middle (0...1, top-left), for the marker on the thumbnail.
+        var faceCentre: CGPoint
+        var faceSize: CGFloat
+        var signature: FaceSignature
+    }
 
     /// One photo of the batch.
     final class Photo: Identifiable {
         let id = UUID()
         var original: URL?
+        var origin: PhotoOrigin?
         var edited: URL?
         var thumbnail: UIImage?
         var originalThumbnail: UIImage?
-        /// The faces found in it: which person (cluster) and where (0...1, bottom-left).
-        var faces: [(cluster: Int, centre: CGPoint)] = []
+        var faces: [FoundFace] = []
         /// The fine-tuned edits, once the user opened it in the editor.
         var session: EditSession?
     }
@@ -30,9 +42,10 @@ struct BatchView: View {
     struct Person: Identifiable {
         let id: Int
         var face: UIImage
-        var prints: [VNFeaturePrintObservation]
         var photoCount: Int
+        /// This is the user (sure), or MyTune thinks so but asks.
         var isMe: Bool
+        var isSure: Bool
     }
 
     enum Phase { case scanning, choosing, editing, done }
@@ -47,22 +60,30 @@ struct BatchView: View {
     @State private var shareFiles: [URL]?
     @State private var comparing: UUID?
     @State private var fineTuning: Photo?
+    @State private var cancelled = false
+    @State private var confirmLeave = false
     /// Bumped when a photo object changes, so the grid redraws.
     @State private var version = 0
     @State private var folder = FileManager.default.temporaryDirectory.appendingPathComponent("MyTune-batch-\(UUID().uuidString)")
+    /// The person who is the user (an id in `people`), once known or confirmed.
+    @State private var meID: Int?
 
     private var files: [URL] { photos.compactMap(\.edited) }
+    private var myName: String {
+        let name = store.userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "You" : name
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 switch phase {
                 case .scanning:
-                    progressHeader("Looking at photo \(min(progress + 1, items.count)) of \(items.count)…")
+                    progressHeader("Looking at photo \(min(progress + 1, items.count)) of \(items.count)…", total: items.count)
                 case .choosing:
                     choosePeople
                 case .editing:
-                    progressHeader("Editing photo \(min(progress + 1, photos.count)) of \(photos.count)…")
+                    progressHeader("Editing photo \(min(progress + 1, photos.count)) of \(photos.count)…", total: photos.count)
                     grid
                 case .done:
                     results
@@ -73,6 +94,28 @@ struct BatchView: View {
         .background(Theme.paper)
         .navigationTitle("Several photos")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button {
+                    // Edited photos that aren't saved yet: ask before throwing them away.
+                    if phase == .done && !files.isEmpty || phase == .editing || phase == .scanning { confirmLeave = true } else { dismiss() }
+                } label: {
+                    if phase == .scanning || phase == .editing { Text("Cancel") } else { Label("Back", systemImage: "chevron.backward") }
+                }
+            }
+        }
+        .confirmationDialog(phase == .done ? "Leave without saving?" : "Stop editing these photos?", isPresented: $confirmLeave,
+                            titleVisibility: .visible) {
+            Button(phase == .done ? "Discard edited photos" : "Stop", role: .destructive) {
+                cancelled = true
+                try? FileManager.default.removeItem(at: folder)
+                dismiss()
+            }
+            Button("Keep going", role: .cancel) {}
+        } message: {
+            Text(phase == .done ? "The edited photos are not in your Photos yet." : "Photos already edited are not kept.")
+        }
         .task { await scan() }
         .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) {}
@@ -93,21 +136,35 @@ struct BatchView: View {
         func hash(into hasher: inout Hasher) { hasher.combine(photo.id) }
     }
 
-    private func progressHeader(_ text: String) -> some View {
+    private func progressHeader(_ text: String, total: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(text).font(.headline)
-            ProgressView(value: Double(progress), total: Double(max(phase == .scanning ? items.count : photos.count, 1)))
+            ProgressView(value: Double(progress), total: Double(max(total, 1)))
                 .tint(Theme.blush)
         }
     }
 
     // MARK: Choose people
 
+    private var me: Person? { people.first(where: \.isMe) }
+
     private var choosePeople: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Who should MyTune edit?").font(.title3.bold())
-            Text(people.contains(where: \.isMe)
-                 ? "You're already picked. Tap a friend to edit them too, in every photo they're in."
+            if let me, !me.isSure {
+                // Not sure: ask, never guess.
+                HStack(spacing: 12) {
+                    Image(uiImage: me.face).resizable().scaledToFill().frame(width: 44, height: 44).clipShape(Circle())
+                    Text("Is this you?").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("Yes") { confirmMe(me.id) }.buttonStyle(.borderedProminent).tint(Theme.blush)
+                    Button("No") { rejectMe(me.id) }.buttonStyle(.bordered)
+                }
+                .padding(12)
+                .background(Theme.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            Text(me?.isSure == true
+                 ? "\(myName == "You" ? "You're" : myName + " is") already picked. Tap a friend to edit them too, in every photo they're in."
                  : "Tap the people to edit. They get edited in every photo they're in.")
                 .font(.subheadline).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 14)], spacing: 16) {
@@ -127,12 +184,17 @@ struct BatchView: View {
                                     }
                                 }
                                 .opacity(on ? 1 : 0.55)
-                            Text(person.isMe ? "You" : "In \(person.photoCount) photo\(person.photoCount == 1 ? "" : "s")")
-                                .font(.caption).foregroundStyle(on ? .primary : .secondary)
+                            Text(person.isMe ? (person.isSure ? myName : "\(myName)?") : "In \(person.photoCount) photo\(person.photoCount == 1 ? "" : "s")")
+                                .font(.caption.weight(person.isMe ? .semibold : .regular))
+                                .foregroundStyle(on || person.isMe ? .primary : .secondary)
+                                .lineLimit(1)
                         }
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            if let me, me.isSure {
+                foundStrip(me)
             }
             Button {
                 Task { await editAll() }
@@ -144,6 +206,103 @@ struct BatchView: View {
         }
     }
 
+    /// The photos MyTune found the user in, each with a ring on them. Tap one that isn't you.
+    private func foundStrip(_ me: Person) -> some View {
+        let found = photos.filter { $0.faces.contains { $0.person == me.id } }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Found \(myName == "You" ? "you" : myName) in \(found.count) of \(photos.count) photos")
+                .font(.subheadline.weight(.semibold))
+            Text("Tap a photo where that's not \(myName == "You" ? "you" : myName).").font(.caption).foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(found) { photo in
+                        let _ = version
+                        thumbnail(photo.originalThumbnail, marker: photo.faces.first { $0.person == me.id }, size: 84)
+                            .onTapGesture { notMe(in: photo, me: me.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A square photo thumbnail with a soft ring around the user's face.
+    private func thumbnail(_ image: UIImage?, marker: FoundFace?, size: CGFloat) -> some View {
+        Color.secondary.opacity(0.15)
+            .frame(width: size, height: size)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                }
+            }
+            .overlay {
+                if let image, let marker {
+                    GeometryReader { geo in
+                        let p = Self.fillPosition(marker.faceCentre, image: image.size, box: geo.size)
+                        let r = max(14, marker.faceSize * Self.fillScale(image.size, box: geo.size) * image.size.width * 0.75)
+                        Circle().stroke(.white, lineWidth: 2).shadow(color: .black.opacity(0.4), radius: 2)
+                            .frame(width: r * 2, height: r * 2)
+                            .position(p)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+    }
+
+    private static func fillScale(_ image: CGSize, box: CGSize) -> CGFloat {
+        max(box.width / max(image.width, 1), box.height / max(image.height, 1))
+    }
+
+    /// Where a point (0...1, top-left) of an image lands when it fills `box` (centre-cropped).
+    private static func fillPosition(_ point: CGPoint, image: CGSize, box: CGSize) -> CGPoint {
+        let s = fillScale(image, box: box)
+        let w = image.width * s, h = image.height * s
+        return CGPoint(x: (box.width - w) / 2 + point.x * w, y: (box.height - h) / 2 + point.y * h)
+    }
+
+    private func confirmMe(_ id: Int) {
+        guard let index = people.firstIndex(where: { $0.id == id }) else { return }
+        people[index].isSure = true
+        people[index].isMe = true
+        chosen.insert(id)
+        meID = id
+        Haptics.recognized()
+        // Learn from the confirmed faces (the clearest ones).
+        for face in faces(of: id).sorted(by: { $0.faceSize > $1.faceSize }).prefix(3) { store.addMyFace(face.signature.archived()) }
+    }
+
+    private func rejectMe(_ id: Int) {
+        guard let index = people.firstIndex(where: { $0.id == id }) else { return }
+        for face in faces(of: id).prefix(3) { store.addNotMyFace(face.signature.archived()) }
+        people[index].isMe = false
+        people[index].isSure = false
+        chosen.remove(id)
+        meID = nil
+    }
+
+    /// One photo where the ring was on someone else: that face becomes its own person.
+    private func notMe(in photo: Photo, me: Int) {
+        guard let k = photo.faces.firstIndex(where: { $0.person == me }) else { return }
+        store.addNotMyFace(photo.faces[k].signature.archived())
+        let newID = (people.map(\.id).max() ?? 0) + 1
+        photo.faces[k].person = newID
+        let crop = photo.originalThumbnail.map { Self.cropAround(photo.faces[k], in: $0) } ?? UIImage()
+        people.append(Person(id: newID, face: crop, photoCount: 1, isMe: false, isSure: false))
+        if let i = people.firstIndex(where: { $0.id == me }) { people[i].photoCount -= 1 }
+        version += 1
+    }
+
+    private func faces(of person: Int) -> [FoundFace] { photos.flatMap { $0.faces.filter { $0.person == person } } }
+
+    private static func cropAround(_ face: FoundFace, in image: UIImage) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let side = max(face.faceSize * w * 1.6, 12)
+        let rect = CGRect(x: face.faceCentre.x * w - side / 2, y: face.faceCentre.y * h - side / 2, width: side, height: side)
+            .intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
+        return cg.cropping(to: rect).map { UIImage(cgImage: $0) } ?? image
+    }
+
     // MARK: Results
 
     private var grid: some View {
@@ -151,35 +310,37 @@ struct BatchView: View {
             ForEach(photos) { photo in
                 let _ = version
                 let shown = comparing == photo.id ? photo.originalThumbnail : photo.thumbnail
-                Color.secondary.opacity(0.15)
-                    .frame(height: 130)
-                    .overlay {
+                let marker = meID.flatMap { id in chosen.contains(id) ? photo.faces.first { $0.person == id } : nil }
+                GeometryReader { geo in
+                    ZStack {
                         if let shown {
-                            Image(uiImage: shown).resizable().scaledToFill()
+                            thumbnail(shown, marker: phase == .done && comparing != photo.id ? marker : nil, size: geo.size.width)
                         } else if phase == .done {
-                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
+                            Color.secondary.opacity(0.15).overlay { Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary) }
                         } else {
-                            ProgressView()
+                            Color.secondary.opacity(0.15).overlay { ProgressView() }
                         }
                     }
-                    .overlay(alignment: .topLeading) {
-                        if comparing == photo.id {
-                            Text("Original").font(.caption2.bold()).padding(4)
-                                .background(.black.opacity(0.5), in: Capsule()).foregroundStyle(.white).padding(4)
-                        }
+                }
+                .frame(height: 130)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topLeading) {
+                    if comparing == photo.id {
+                        Text("Original").font(.caption2.bold()).padding(4)
+                            .background(.black.opacity(0.5), in: Capsule()).foregroundStyle(.white).padding(4)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
-                    // Hold to see the original, like everywhere else in MyTune; tap to fine-tune.
-                    .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 30) {
-                    } onPressingChanged: { pressing in
-                        guard phase == .done else { return }
-                        comparing = pressing ? photo.id : (comparing == photo.id ? nil : comparing)
-                    }
-                    .simultaneousGesture(TapGesture().onEnded {
-                        guard phase == .done, photo.original != nil, comparing == nil else { return }
-                        openFineTune(photo)
-                    })
+                }
+                .contentShape(Rectangle())
+                // Hold to see the original, like everywhere else in MyTune; tap to fine-tune.
+                .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 30) {
+                } onPressingChanged: { pressing in
+                    guard phase == .done else { return }
+                    comparing = pressing ? photo.id : (comparing == photo.id ? nil : comparing)
+                }
+                .simultaneousGesture(TapGesture().onEnded {
+                    guard phase == .done, photo.original != nil, comparing == nil else { return }
+                    openFineTune(photo)
+                })
             }
         }
     }
@@ -188,7 +349,9 @@ struct BatchView: View {
         VStack(alignment: .leading, spacing: 16) {
             Label("\(files.count) photo\(files.count == 1 ? "" : "s") edited with MyTune", systemImage: "checkmark.circle.fill")
                 .font(.headline).foregroundStyle(Theme.blush)
-            Text("Hold a photo to see the original. Tap it to fine-tune.").font(.footnote).foregroundStyle(.secondary)
+            Text(meID != nil ? "The ring shows where MyTune found \(myName == "You" ? "you" : myName). Hold a photo to see the original. Tap it to fine-tune."
+                             : "Hold a photo to see the original. Tap it to fine-tune.")
+                .font(.footnote).foregroundStyle(.secondary)
             grid
             if photos.contains(where: { $0.edited == nil }) {
                 Text("Some photos couldn't be opened and were skipped.").font(.footnote).foregroundStyle(.secondary)
@@ -208,74 +371,82 @@ struct BatchView: View {
 
     // MARK: Work
 
-    /// Reads every photo once: keeps a copy, finds the faces and groups the same person together.
+    /// Reads every photo once: keeps a copy (with its date, place and HDR), finds the faces,
+    /// groups the same person together and picks out the user.
     private func scan() async {
         guard photos.isEmpty else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let mine = store.myFacePrints.compactMap(FacePrints.unarchive)
-        var clusters: [Person] = []
-        var faceSizes: [Int: CGFloat] = [:]
+        var all: [FaceMatch.Face] = []
+        var extras: [(photo: Photo, centre: CGPoint, faceCentre: CGPoint, size: CGFloat, crop: UIImage?)] = []
         for (index, item) in items.enumerated() {
+            if cancelled { return }
             let photo = Photo()
             if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                photo.origin = PhotoOrigin(data: data)
                 let upright = image.resized(maxSide: 4096)
                 let url = folder.appendingPathComponent(String(format: "original-%02d.jpg", index + 1))
                 if let jpeg = upright.jpegData(compressionQuality: 0.95), (try? jpeg.write(to: url)) != nil { photo.original = url }
                 photo.originalThumbnail = upright.resized(maxSide: 360)
                 let preview = upright.resized(maxSide: 1600)
-                let found = await Task.detached(priority: .userInitiated) { () -> [(VNFeaturePrintObservation, CGPoint, UIImage?, CGFloat)] in
+                let found = await Task.detached(priority: .userInitiated) { () -> [(FaceSignature, CGPoint, CGPoint, CGFloat, UIImage?)] in
                     guard let cg = preview.cgImage else { return [] }
                     let analysis = PhotoAnalysis.analyze(cg)
                     return analysis.faces.compactMap { face in
-                        guard let print = FacePrints.print(of: face, in: cg) else { return nil }
-                        let centre: CGPoint
-                        if let person = analysis.personIndex(of: face), let c = analysis.normalizedCentre(of: person) {
-                            centre = c
-                        } else {
-                            centre = CGPoint(x: face.bounds.midX / analysis.size.width, y: face.bounds.midY / analysis.size.height)
-                        }
-                        return (print, centre, Self.faceCrop(face.bounds, in: cg), face.bounds.width)
+                        let person = analysis.personIndex(of: face)
+                        let mask = person.map { analysis.people[$0].mask } ?? analysis.personBitmap
+                        guard let signature = FacePrints.signature(of: face, in: cg, mask: mask) else { return nil }
+                        let centre = person.flatMap { analysis.normalizedCentre(of: $0) }
+                            ?? CGPoint(x: face.bounds.midX / analysis.size.width, y: face.bounds.midY / analysis.size.height)
+                        let faceCentre = CGPoint(x: face.bounds.midX / analysis.size.width, y: 1 - face.bounds.midY / analysis.size.height)
+                        return (signature, centre, faceCentre, face.bounds.width / analysis.size.width, Self.faceCrop(face.bounds, in: cg))
                     }
                 }.value
-                for (print, centre, crop, width) in found {
-                    // The closest known person, if close enough; otherwise someone new.
-                    let best = clusters.indices.map { i in (i, clusters[i].prints.map { FacePrints.distance(print, $0) }.min() ?? .infinity) }
-                        .min { $0.1 < $1.1 }
-                    var id: Int
-                    if let best, best.1 < FacePrints.sameThreshold {
-                        id = best.0
-                        clusters[id].prints.append(print)
-                        if !photo.faces.contains(where: { $0.cluster == id }) { clusters[id].photoCount += 1 }
-                        if let crop, width > (faceSizes[id] ?? 0) { clusters[id].face = crop; faceSizes[id] = width }
-                    } else {
-                        id = clusters.count
-                        clusters.append(Person(id: id, face: crop ?? UIImage(), prints: [print], photoCount: 1, isMe: false))
-                        faceSizes[id] = width
-                    }
-                    photo.faces.append((id, centre))
+                for (signature, centre, faceCentre, size, crop) in found {
+                    all.append(FaceMatch.Face(photo: index, signature: signature))
+                    extras.append((photo, centre, faceCentre, size, crop))
                 }
             }
             photos.append(photo)
             progress = index + 1
         }
-        // Which person is the user: the one whose faces are nearest the user's saved prints.
-        if !mine.isEmpty {
-            for i in clusters.indices {
-                let d = clusters[i].prints.flatMap { p in mine.map { FacePrints.distance(p, $0) } }.min() ?? .infinity
-                clusters[i].isMe = d < FacePrints.sameThreshold + 0.03
+        // Group the same people, then find the user among them.
+        let groups = FaceMatch.cluster(all)
+        let meVotes = FaceMatch.me(all, mine: store.myFaces, notMine: store.notMyFaces)
+        let found = FaceMatch.meGroups(all, groups: groups, me: meVotes, photoCount: photos.count)
+        // All groups that are the user become one person (the user can look different on different days).
+        let meGroups = found.sure.isEmpty ? found.maybe : found.sure
+        let meGroup = meGroups.min()
+        func personID(_ group: Int) -> Int { meGroups.contains(group) ? meGroup! : group }
+        var clusters: [Int: Person] = [:]
+        var bestSize: [Int: CGFloat] = [:]
+        for (k, face) in all.enumerated() {
+            let id = personID(groups[k])
+            let extra = extras[k]
+            extra.photo.faces.append(FoundFace(person: id, centre: extra.centre, faceCentre: extra.faceCentre,
+                                               faceSize: extra.size, signature: face.signature))
+            if clusters[id] == nil {
+                clusters[id] = Person(id: id, face: extra.crop ?? UIImage(), photoCount: 0, isMe: meGroups.contains(groups[k]),
+                                      isSure: !found.sure.isEmpty && meGroups.contains(groups[k]))
             }
+            if let crop = extra.crop, extra.size > (bestSize[id] ?? 0) { clusters[id]!.face = crop; bestSize[id] = extra.size }
         }
-        // Not known yet: the person in the most photos is most likely the user.
-        if !clusters.contains(where: \.isMe), let likely = clusters.max(by: { $0.photoCount < $1.photoCount }), clusters.count > 0,
-           likely.photoCount * 2 > photos.count || clusters.count == 1 {
-            clusters[likely.id].isMe = true
+        for photo in photos {
+            for id in Set(photo.faces.map(\.person)) { clusters[id]?.photoCount += 1 }
         }
-        // "You" first, then by how often someone appears.
-        people = clusters.sorted { ($0.isMe ? 1 : 0, $0.photoCount) > ($1.isMe ? 1 : 0, $1.photoCount) }
-        chosen = Set(clusters.filter(\.isMe).map(\.id))
+        // The user first (with their name), then by how often someone appears.
+        people = clusters.values.sorted { ($0.isMe ? 1 : 0, $0.photoCount, -$0.id) > ($1.isMe ? 1 : 0, $1.photoCount, -$1.id) }
+        if let me = people.first(where: \.isMe), me.isSure {
+            chosen = [me.id]
+            meID = me.id
+            Haptics.recognized()
+            // Keep learning: the clearest new faces of the user.
+            for face in faces(of: me.id).sorted(by: { $0.faceSize > $1.faceSize }).prefix(2) { store.addMyFace(face.signature.archived()) }
+        }
+        Diag.log("Batch: \(photos.count) photos, \(all.count) faces, \(people.count) people, me \(found.sure.isEmpty ? (found.maybe.isEmpty ? "not found" : "maybe") : "sure")")
         progress = 0
-        if people.count <= 1 {
+        if people.count <= 1 && (people.first?.isSure ?? true) {
             // Nobody to choose between: go straight on.
+            if let only = people.first { chosen = [only.id] }
             await editAll()
         } else {
             phase = .choosing
@@ -284,7 +455,7 @@ struct BatchView: View {
 
     /// The chosen people's places in a photo; empty when none of them is in it.
     private func centres(for photo: Photo) -> [CGPoint] {
-        photo.faces.filter { chosen.contains($0.cluster) }.map(\.centre)
+        photo.faces.filter { chosen.contains($0.person) }.map(\.centre)
     }
 
     /// One photo after another, so memory stays low even for many photos.
@@ -292,16 +463,20 @@ struct BatchView: View {
         phase = .editing
         progress = 0
         for (index, photo) in photos.enumerated() {
+            if cancelled { return }
             if let original = photo.original, let image = UIImage(contentsOfFile: original.path) {
-                let url = folder.appendingPathComponent(String(format: "MyTune-%02d.jpg", index + 1))
-                let recipe = recipe
+                let recipe = recipe, folder = folder, origin = photo.origin
                 let focus = centres(for: photo)
-                let ok = await Task.detached(priority: .userInitiated) { () -> Bool in
-                    guard let cg = image.cgImage else { return false }
-                    let result = AutoEditor.edit(cg, recipe: recipe, focusCentres: focus)
-                    return AutoEditor.writeJPEG(result.image, to: url)
+                let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                    autoreleasepool {
+                        guard let cg = image.cgImage else { return nil }
+                        let result = AutoEditor.edit(cg, recipe: recipe, focusCentres: focus)
+                        guard let out = PhotoEditor.context.createCGImage(result.image, from: result.image.extent, format: .RGBA8,
+                                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
+                        return PhotoExport.write(out, origin: origin, to: folder, name: String(format: "MyTune-%02d", index + 1))
+                    }
                 }.value
-                if ok {
+                if let url {
                     photo.edited = url
                     photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
                 }
@@ -314,17 +489,25 @@ struct BatchView: View {
     private func openFineTune(_ photo: Photo) {
         if photo.session == nil, let original = photo.original, let image = UIImage(contentsOfFile: original.path) {
             photo.session = EditSession(image: image, recipe: recipe, focusCentres: centres(for: photo))
+            photo.session?.origin = photo.origin
+            photo.session?.habits = store.habits
         }
         if photo.session != nil { fineTuning = photo }
     }
 
     /// After fine-tuning: the new version replaces the batch result.
-    private func finishFineTune(_ photo: Photo, image: UIImage?) async {
-        if let image, let url = photo.edited ?? photo.original.map({ folder.appendingPathComponent("MyTune-\($0.lastPathComponent)") }),
-           let data = image.jpegData(compressionQuality: 0.92), (try? data.write(to: url)) != nil {
-            photo.edited = url
-            photo.thumbnail = image.resized(maxSide: 360)
-            version += 1   // redraw the grid
+    private func finishFineTune(_ photo: Photo, image: CGImage?) async {
+        if let image, let index = photos.firstIndex(where: { $0.id == photo.id }) {
+            let folder = folder, origin = photo.origin, crop = photo.session.flatMap { $0.crop.isCropped ? $0.crop.rect : nil }
+            if let old = photo.edited { try? FileManager.default.removeItem(at: old) }
+            let url = await Task.detached(priority: .userInitiated) {
+                PhotoExport.write(image, origin: origin, crop: crop, to: folder, name: String(format: "MyTune-%02d-tuned", index + 1))
+            }.value
+            if let url {
+                photo.edited = url
+                photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
+                version += 1   // redraw the grid
+            }
         }
         fineTuning = nil
     }
@@ -342,32 +525,22 @@ struct BatchView: View {
         isSaving = true
         let files = files
         Task {
-            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-            guard status == .authorized || status == .limited else {
-                message = "MyTune needs permission to add photos. You can allow it in Settings."
-                isSaving = false
-                return
-            }
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    for file in files {
-                        PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: file, options: nil)
-                    }
-                }
-                message = "Saved \(files.count) photo\(files.count == 1 ? "" : "s") to your Photos."
-            } catch {
-                message = "Sorry, the photos couldn't be saved."
-            }
+            let result = await PhotoExport.saveToPhotos(files)
+            message = PhotoExport.message(for: result)
+            if case .saved = result { Haptics.success() }
             isSaving = false
         }
     }
 }
 
-/// One photo of a batch in the full editor. "Done" puts the fine-tuned version back into the batch.
+/// One photo of a batch in the full editor. "Done" puts the fine-tuned version back into the
+/// batch, and (when the user changed MyTune's edits) asks whether to remember the change.
 struct BatchFineTuneView: View {
+    @EnvironmentObject private var store: ProfileStore
     @ObservedObject var session: EditSession
-    let finish: (UIImage?) async -> Void
+    let finish: (CGImage?) async -> Void
     @State private var isRendering = false
+    @State private var askToRemember = false
 
     var body: some View {
         EditorView(session: session)
@@ -377,16 +550,32 @@ struct BatchFineTuneView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isRendering ? "Saving…" : "Done") {
-                        isRendering = true
-                        Task {
-                            let image = await session.renderFullSize()
-                            await finish(image)
-                            isRendering = false
-                        }
+                        if store.profile != nil && !session.changesFromMyTune.isEmpty { askToRemember = true } else { done() }
                     }
                     .disabled(isRendering || session.isAnalyzing)
                 }
             }
+            .alert("Remember this for your next photos?", isPresented: $askToRemember) {
+                Button("Just this photo", role: .cancel) { session.markLearned(); done() }
+                Button("Remember") {
+                    if let profile = store.profile { store.profile = session.learnedProfile(from: profile) }
+                    if let record = session.takeHabitRecord() { store.record(record) }
+                    session.markLearned()
+                    done()
+                }
+                .keyboardShortcut(.defaultAction)
+            } message: {
+                Text("You changed " + session.changesFromMyTune.prefix(4).map(\.feature.title).joined(separator: ", ") + ". MyTune can use this from now on.")
+            }
+    }
+
+    private func done() {
+        isRendering = true
+        Task {
+            let image = await session.renderFullSizeImage()
+            await finish(image)
+            isRendering = false
+        }
     }
 }
 

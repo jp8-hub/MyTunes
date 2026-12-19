@@ -27,7 +27,7 @@ enum SelfTest {
                          "selftest-sit-crossed.jpg", "selftest-sit-perch.jpg"]
 
     /// The owner's own test photos, copied onto the phone into Documents/private-tests (never in the app or in git).
-    static var privatePhotos: [URL] {
+    nonisolated static var privatePhotos: [URL] {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("private-tests")
         return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { ["jpg", "jpeg", "heic", "png"].contains($0.pathExtension.lowercased()) }
@@ -63,6 +63,10 @@ enum SelfTest {
         }
         if !only { testLearning(); await testBatch() }
         await testAutosave()
+        await testRecognition()
+        await testExportAndExtension()
+        await testSavedMatchesPreview()
+        testRedoSetup()
         for name in ["selftest-group.jpg", "selftest-side-iphone.heic"] {
             if let url = Bundle.main.url(forResource: name, withExtension: nil), let image = UIImage(contentsOfFile: url.path) {
                 await testStress(name, image: image)
@@ -82,6 +86,157 @@ enum SelfTest {
     }
 
     private static func log(_ s: String) { Diag.log(s) }
+
+    // MARK: Recognizing the user, saving, the Photos extension
+
+    nonisolated private static func bundled(_ name: String) -> CGImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: nil), let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data) else { return nil }
+        return image.resized(maxSide: 1600).cgImage
+    }
+
+    nonisolated private static func faces(in cg: CGImage, photo: Int) -> [FaceMatch.Face] {
+        let a = PhotoAnalysis.analyze(cg)
+        return a.faces.compactMap { face in
+            let mask = a.personIndex(of: face).map { a.people[$0].mask } ?? a.personBitmap
+            return FacePrints.signature(of: face, in: cg, mask: mask).map { FaceMatch.Face(photo: photo, signature: $0) }
+        }
+    }
+
+    /// The same people in two copies of a group photo end up together; a mirrored face is still the
+    /// same person; with the user's faces saved, they are found (also mirrored, as from the other
+    /// side) and strangers are never taken for them. With Jonas's private photos: leave one out.
+    private static func testRecognition() async {
+        let report = await Task.detached { () -> [Result] in
+            var out: [Result] = []
+            guard let a = bundled("selftest-group.jpg"), let b = bundled("selftest-group-iphone.heic"),
+                  let c = bundled("selftest-portrait.jpg"), let d = bundled("selftest-side.jpg") else { return [Result(name: "recognition photos", passed: false, detail: "missing")] }
+            let fa = faces(in: a, photo: 0), fb = faces(in: b, photo: 1)
+            let groups = FaceMatch.cluster(fa + fb)
+            let paired = fa.indices.filter { i in fb.indices.contains { groups[fa.count + $0] == groups[i] } }.count
+            out.append(Result(name: "recognition same people across photos", passed: paired >= fa.count - 1 && !fa.isEmpty,
+                              detail: "\(paired)/\(fa.count) faces paired"))
+            // The portrait as "the user": a mirrored copy (seen from the other side) is still them.
+            let portrait = faces(in: c, photo: 0)
+            if let me = portrait.first, let mirroredCG = PhotoEditor.context.createCGImage(
+                CIImage(cgImage: c).transformed(by: CGAffineTransform(scaleX: -1, y: 1)).transformed(by: CGAffineTransform(translationX: CGFloat(c.width), y: 0)),
+                from: CGRect(x: 0, y: 0, width: c.width, height: c.height)) {
+                let mirrored = faces(in: mirroredCG, photo: 1)
+                let vote = FaceMatch.me(mirrored, mine: [me.signature], notMine: [])
+                out.append(Result(name: "recognition mirrored face is the user", passed: vote.first == .sure, detail: "\(vote)"))
+            }
+            // Strangers never "sure".
+            let strangers = fa + fb + faces(in: d, photo: 5)
+            let wrong = FaceMatch.me(strangers, mine: portrait.map(\.signature), notMine: []).filter { $0 == .sure }.count
+            out.append(Result(name: "recognition no stranger taken for the user", passed: wrong == 0, detail: "\(wrong) of \(strangers.count) wrongly sure"))
+            // Private photos (only on Jonas's phone): the main person of each photo against the others.
+            let privates = privatePhotos.compactMap { url -> CGImage? in
+                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+                return image.resized(maxSide: 1600).cgImage
+            }
+            if privates.count >= 3 {
+                var all: [[FaceMatch.Face]] = []
+                for (i, cg) in privates.enumerated() { all.append(faces(in: cg, photo: i)) }
+                var sure = 0, asked = 0, wrongSure = 0
+                for i in all.indices {
+                    // Saved faces: the biggest face of every other photo (the user is the main person in these tests).
+                    let refs = all.indices.filter { $0 != i }.compactMap { j in all[j].max { $0.signature.width < $1.signature.width }?.signature }
+                    let votes = FaceMatch.me(all[i], mine: refs, notMine: [])
+                    let biggest = all[i].indices.max { all[i][$0].signature.width < all[i][$1].signature.width }
+                    for k in votes.indices {
+                        if votes[k] == .sure { if k == biggest { sure += 1 } else { wrongSure += 1 } }
+                        if votes[k] == .maybe { asked += 1 }
+                    }
+                }
+                out.append(Result(name: "recognition private photos", passed: wrongSure == 0 && sure + asked >= privates.count / 2,
+                                  detail: "\(privates.count) photos: sure \(sure), asked \(asked), wrong \(wrongSure)"))
+            }
+            return out
+        }.value
+        for r in report { record(r.name, r.passed, r.detail) }
+    }
+
+    /// Saved files keep date, place and HDR; the Photos extension's one-step edit stays within
+    /// the extension's memory even for a 48 MP photo.
+    private static func testExportAndExtension() async {
+        let report = await Task.detached { () -> [Result] in
+            var out: [Result] = []
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-export")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in ["selftest-side-iphone.heic", "selftest-group-iphone.heic", "selftest-portrait.jpg"] {
+                guard let url = Bundle.main.url(forResource: name, withExtension: nil), let data = try? Data(contentsOf: url),
+                      let origin = PhotoOrigin(data: data), let image = UIImage(data: data)?.resized(maxSide: 2000).cgImage,
+                      let written = PhotoExport.write(image, origin: origin, to: folder, name: "export-\(name)"),
+                      let back = try? Data(contentsOf: written), let again = PhotoOrigin(data: back) else {
+                    out.append(Result(name: "export \(name)", passed: false, detail: "could not write or read back")); continue
+                }
+                let dateKept = origin.dateTaken == nil || origin.dateTaken == again.dateTaken
+                let placeKept = !origin.hasLocation || again.hasLocation
+                let hdrKept = origin.gainMap == nil || again.gainMap != nil
+                out.append(Result(name: "export keeps date, place, HDR (\(name))", passed: dateKept && placeKept && hdrKept && again.isHEIC == origin.isHEIC,
+                                  detail: "date \(origin.dateTaken ?? "none") → \(again.dateTaken ?? "none"), place \(origin.hasLocation) → \(again.hasLocation), HDR \(origin.gainMap != nil) → \(again.gainMap != nil), \(written.pathExtension)"))
+            }
+            // 48 MP (8064 x 6048) through the extension's one-step edit.
+            if let url = Bundle.main.url(forResource: "selftest-portrait.jpg", withExtension: nil), let source = CIImage(contentsOf: url) {
+                let big = source.transformed(by: CGAffineTransform(scaleX: 8064 / source.extent.width, y: 6048 / source.extent.height))
+                let file = folder.appendingPathComponent("48mp.jpg")
+                try? PhotoEditor.context.writeJPEGRepresentation(of: big, to: file, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                var recipe = SelfTest.recipe(.waist, -0.5)
+                recipe[.eyeSize] = FeatureSetting(enabled: true, amount: 0.5)
+                let before = footprintMB()
+                var peak = before
+                let sampler = Task.detached { while !Task.isCancelled { peak = max(peak, footprintMB()); try? await Task.sleep(nanoseconds: 20_000_000) } }
+                let started = Date()
+                let me = OneStep.load(file, maxSide: 1600).flatMap { faces(in: $0, photo: 0).first?.signature }
+                let result = OneStep.edit(file, recipe: recipe, mine: me.map { [$0] } ?? [], notMine: [], editMainPerson: false)
+                sampler.cancel()
+                let used = peak - before
+                out.append(Result(name: "Photos extension 48 MP one-step edit", passed: result != nil && used < 600 && result?.recognized == true,
+                                  detail: String(format: "%@ px, recognized %@, extra memory %.0f MB, %.1f s",
+                                                 result.map { "\($0.image.width)x\($0.image.height)" } ?? "none",
+                                                 result?.recognized == true ? "yes" : "no", used, -started.timeIntervalSinceNow)))
+                if let result {
+                    let out2 = folder.appendingPathComponent("48mp-out.jpg")
+                    out.append(Result(name: "Photos extension writes its JPEG", passed: OneStep.writeJPEG(result.image, like: file, to: out2),
+                                      detail: out2.lastPathComponent))
+                }
+            }
+            try? FileManager.default.removeItem(at: folder)
+            return out
+        }.value
+        for r in report { record(r.name, r.passed, r.detail) }
+    }
+
+    /// What is saved looks like the preview (same shapes, same erase fill), just bigger.
+    private static func testSavedMatchesPreview() async {
+        guard let url = Bundle.main.url(forResource: "selftest-group.jpg", withExtension: nil), let image = UIImage(contentsOfFile: url.path) else { return }
+        var recipe = SelfTest.recipe(.waist, -0.6)
+        recipe[.removePeople] = FeatureSetting(enabled: true, amount: 1)
+        recipe[.smoothSkin] = FeatureSetting(enabled: true, amount: 0.5)
+        let session = EditSession(image: image.resized(maxSide: 4096), recipe: recipe)
+        _ = await wait(timeout: 60) { !session.isAnalyzing && !session.isRendering && !session.isErasing }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        _ = await wait(timeout: 30) { !session.isRendering && !session.isErasing }
+        guard let preview = session.preview.flatMap({ CIImage(image: $0) }), let saved = await session.renderFullSizeImage() else {
+            record("saved photo = preview", false, "no image"); return
+        }
+        let d = diff(preview, CIImage(cgImage: saved))
+        let share = Double(d.changed) / Double(preview.extent.width * preview.extent.height)
+        record("saved photo = preview", share < 0.03, String(format: "%.2f%% of pixels differ (> 12 levels) at preview size, saved %dx%d", share * 100, saved.width, saved.height))
+    }
+
+    /// "Redo setup" keeps the tune until done, and Cancel brings everything back (the user's real
+    /// profile is left exactly as it was).
+    @MainActor private static func testRedoSetup() {
+        let store = ProfileStore()
+        guard let profile = store.profile, !store.isRedoingSetup else { record("redo setup keeps the tune", true, "skipped: no profile yet"); return }
+        let habits = store.habitRecords.count
+        store.startRedo()
+        let kept = store.profile == profile && store.isRedoingSetup
+        store.cancelRedo()
+        let restored = store.profile == profile && !store.isRedoingSetup && store.habitRecords.count == habits
+        record("redo setup keeps the tune, Cancel restores it", kept && restored, "kept \(kept), restored \(restored) (\(habits) habits)")
+    }
 
     // MARK: Fast tapping
 

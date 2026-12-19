@@ -8,18 +8,99 @@
 
 /* Begin PBXFileReference section */
 		AE0000000000000000000001 /* PhotoAutoEdit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhotoAutoEdit.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AE00000000000000000000B1 /* MyTuneEdit.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTuneEdit.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXBuildFile section */
+		AE00000000000000000000B2 /* MyTuneEdit.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AE00000000000000000000B1 /* MyTuneEdit.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AE00000000000000000000B3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AE0000000000000000000009 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AE00000000000000000000B4;
+			remoteInfo = MyTuneEdit;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AE00000000000000000000B5 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AE00000000000000000000B2 /* MyTuneEdit.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		AE00000000000000000000B6 /* Exceptions for "PhotoAutoEdit" folder in "MyTuneEdit" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				AI/LaMa.mlpackage,
+				Assets.xcassets,
+				Models/Autosave.swift,
+				Models/EditSession.swift,
+				Models/Habits.swift,
+				Models/MyTuneSummary.swift,
+				Models/ProfileStore.swift,
+				PhotoAutoEditApp.swift,
+				SelfTest/SelfTest.swift,
+				"SelfTest/selftest-beach.jpg",
+				"SelfTest/selftest-group-iphone.heic",
+				"SelfTest/selftest-group.jpg",
+				"SelfTest/selftest-portrait.jpg",
+				"SelfTest/selftest-side-iphone.heic",
+				"SelfTest/selftest-side.jpg",
+				"SelfTest/selftest-sit-bench.jpg",
+				"SelfTest/selftest-sit-crossed.jpg",
+				"SelfTest/selftest-sit-floor.jpg",
+				"SelfTest/selftest-sit-floor2.jpg",
+				"SelfTest/selftest-sit-perch.jpg",
+				Theme.swift,
+				Views/BatchView.swift,
+				Views/EditorView.swift,
+				Views/FeatureRow.swift,
+				Views/HomeView.swift,
+				Views/PhotoTouchView.swift,
+				Views/SetupView.swift,
+				Views/StyleView.swift,
+			);
+			target = AE00000000000000000000B4 /* MyTuneEdit */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		AE0000000000000000000002 /* PhotoAutoEdit */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AE00000000000000000000B6 /* Exceptions for "PhotoAutoEdit" folder in "MyTuneEdit" target */,
+			);
 			path = PhotoAutoEdit;
+			sourceTree = "<group>";
+		};
+		AE00000000000000000000B7 /* MyTuneEdit */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MyTuneEdit;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		AE0000000000000000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AE00000000000000000000B8 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +114,7 @@
 			isa = PBXGroup;
 			children = (
 				AE0000000000000000000002 /* PhotoAutoEdit */,
+				AE00000000000000000000B7 /* MyTuneEdit */,
 				AE0000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +123,7 @@
 			isa = PBXGroup;
 			children = (
 				AE0000000000000000000001 /* PhotoAutoEdit.app */,
+				AE00000000000000000000B1 /* MyTuneEdit.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -52,13 +135,16 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = AE000000000000000000000A /* Build configuration list for PBXNativeTarget "PhotoAutoEdit" */;
 			buildPhases = (
+				AE00000000000000000000A1 /* Check AI model */,
 				AE0000000000000000000007 /* Sources */,
 				AE0000000000000000000003 /* Frameworks */,
 				AE0000000000000000000008 /* Resources */,
+				AE00000000000000000000B5 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				AE00000000000000000000B9 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AE0000000000000000000002 /* PhotoAutoEdit */,
@@ -69,6 +155,29 @@
 			productName = PhotoAutoEdit;
 			productReference = AE0000000000000000000001 /* PhotoAutoEdit.app */;
 			productType = "com.apple.product-type.application";
+		};
+		AE00000000000000000000B4 /* MyTuneEdit */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AE00000000000000000000BA /* Build configuration list for PBXNativeTarget "MyTuneEdit" */;
+			buildPhases = (
+				AE00000000000000000000BB /* Sources */,
+				AE00000000000000000000B8 /* Frameworks */,
+				AE00000000000000000000BC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AE0000000000000000000002 /* PhotoAutoEdit */,
+				AE00000000000000000000B7 /* MyTuneEdit */,
+			);
+			name = MyTuneEdit;
+			packageProductDependencies = (
+			);
+			productName = MyTuneEdit;
+			productReference = AE00000000000000000000B1 /* MyTuneEdit.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -81,6 +190,9 @@
 				LastUpgradeCheck = 2730;
 				TargetAttributes = {
 					AE0000000000000000000006 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					AE00000000000000000000B4 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -100,6 +212,7 @@
 			projectRoot = "";
 			targets = (
 				AE0000000000000000000006 /* PhotoAutoEdit */,
+				AE00000000000000000000B4 /* MyTuneEdit */,
 			);
 		};
 /* End PBXProject section */
@@ -112,7 +225,38 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AE00000000000000000000BC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AE00000000000000000000A1 /* Check AI model */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Tools/check-ai-model.sh",
+				"$(SRCROOT)/PhotoAutoEdit/AI/LaMa.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+			);
+			name = "Check AI model";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Tools/check-ai-model.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		AE0000000000000000000007 /* Sources */ = {
@@ -122,7 +266,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AE00000000000000000000BB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AE00000000000000000000B9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AE00000000000000000000B4 /* MyTuneEdit */;
+			targetProxy = AE00000000000000000000B3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		AE0000000000000000000010 /* Debug */ = {
@@ -228,6 +387,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/PhotoAutoEdit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -255,6 +415,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/PhotoAutoEdit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -277,6 +438,54 @@
 			};
 			name = Release;
 		};
+		AE00000000000000000000BD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/MyTuneEdit.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/MyTuneEdit-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Edit with MyTune";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.photoautoedit.ios.edit;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PHOTOS_EXTENSION $(inherited)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AE00000000000000000000BE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/MyTuneEdit.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/MyTuneEdit-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Edit with MyTune";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.photoautoedit.ios.edit;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PHOTOS_EXTENSION $(inherited)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -294,6 +503,15 @@
 			buildConfigurations = (
 				AE0000000000000000000010 /* Debug */,
 				AE0000000000000000000011 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AE00000000000000000000BA /* Build configuration list for PBXNativeTarget "MyTuneEdit" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AE00000000000000000000BD /* Debug */,
+				AE00000000000000000000BE /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
