@@ -64,7 +64,7 @@ enum OneStep {
             var plate: CIImage?
             if !Reshaper.plan(for: analysis, recipe: tuned).isEmpty {
                 // (In the extension the AI model isn't there, so this is the patch fill.)
-                plate = PersonLayer.cleanPlate(CIImage(cgImage: preview), analysis: analysis)
+                plate = PersonLayer.cleanPlate(CIImage(cgImage: preview), analysis: analysis, neural: false)
             }
             let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
             guard let out = PhotoEditor.context.createCGImage(edited, from: full.extent, format: .RGBA8,

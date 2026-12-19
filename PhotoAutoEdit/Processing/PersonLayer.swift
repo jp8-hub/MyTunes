@@ -10,7 +10,7 @@ enum PersonLayer {
     nonisolated(unsafe) static var lastMovedMask: CIImage?
 
     /// The photo with the edited people removed: the background behind them, filled.
-    static func cleanPlate(_ source: CIImage, analysis: PhotoAnalysis) -> CIImage? {
+    static func cleanPlate(_ source: CIImage, analysis: PhotoAnalysis, neural: Bool = PhotoEditor.useNeuralFill) -> CIImage? {
         guard let mask = analysis.personBitmap?.ciImage else { return nil }
         let extent = source.extent
         let side = max(extent.width, extent.height)
@@ -18,7 +18,7 @@ enum PersonLayer {
         let hole = mask.transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
             .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.008)])
             .cropped(to: extent)
-        if PhotoEditor.useNeuralFill, let filled = NeuralInpainter.fill(source, hole: hole, protect: nil) {
+        if neural, let filled = NeuralInpainter.fill(source, hole: hole, protect: nil) {
             return render(filled, extent: extent)
         }
         return render(Inpainter.fill(source, hole: hole, protect: nil, avoid: nil), extent: extent)

@@ -60,21 +60,33 @@ final class EditSession: ObservableObject, Identifiable {
     private var cleanPlate: CIImage?
     private var plateGeneration = 0
 
+    /// The clean plate is being worked out right now (only one at a time: it is heavy).
+    private var plateRunning = false
+
     /// Works out the clean plate for the person being edited, once, in the background.
+    /// Quick changes of person only start one job: the latest choice, after a short pause.
     private func makeCleanPlate() {
-        guard let analysis else { return }
+        guard analysis != nil else { return }
         plateGeneration += 1
-        let wanted = plateGeneration
-        let source = previewSource
         cleanPlate = nil
+        guard !plateRunning else { return }   // the running job starts the latest one when it ends
+        plateRunning = true
         Task {
-            let plate = await Task.detached(priority: .utility) {
-                autoreleasepool { PersonLayer.cleanPlate(source, analysis: analysis) }
-            }.value
-            guard wanted == self.plateGeneration else { return }
-            self.cleanPlate = plate
-            Diag.log("Clean plate ready: \(plate != nil)")
-            self.scheduleRender()
+            while true {
+                let wanted = self.plateGeneration
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard wanted == self.plateGeneration, let analysis = self.analysis else { continue }
+                let source = self.previewSource
+                let plate = await Task.detached(priority: .utility) {
+                    autoreleasepool { PersonLayer.cleanPlate(source, analysis: analysis) }
+                }.value
+                guard wanted == self.plateGeneration else { continue }
+                self.cleanPlate = plate
+                Diag.log("Clean plate ready: \(plate != nil)")
+                self.scheduleRender()
+                break
+            }
+            self.plateRunning = false
         }
     }
 
