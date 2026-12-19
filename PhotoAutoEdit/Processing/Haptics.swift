@@ -7,19 +7,20 @@ import UIKit
 enum Haptics {
     private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
     private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
     private static let notification = UINotificationFeedbackGenerator()
 
     /// Wakes the Taptic Engine, so the first tap isn't late or lost.
-    static func prepare() { rigid.prepare(); medium.prepare(); notification.prepare() }
+    static func prepare() { rigid.prepare(); medium.prepare(); heavy.prepare(); notification.prepare() }
 
     /// A slider snapped to 0, a tool or area picked.
-    static func tick() { rigid.impactOccurred(intensity: 0.8); rigid.prepare() }
+    static func tick() { rigid.impactOccurred(intensity: 1); rigid.prepare() }
     /// A switch turned on or off, a person chosen, undo or redo.
-    static func toggle() { medium.impactOccurred(intensity: 0.75); medium.prepare() }
-    /// Something that took a moment is done (erasing, smoothing, a batch).
-    static func done() { medium.impactOccurred(intensity: 1); medium.prepare() }
+    static func toggle() { heavy.impactOccurred(intensity: 0.9); heavy.prepare() }
+    /// Something that took a moment is done (erasing, smoothing, a batch): the clear double tap.
+    static func done() { notification.notificationOccurred(.success); notification.prepare() }
     /// MyTune recognized the user in a photo.
-    static func recognized() { medium.impactOccurred(intensity: 0.9); medium.prepare() }
+    static func recognized() { heavy.impactOccurred(intensity: 1); heavy.prepare() }
     /// The photo was saved, or the choice was remembered.
     static func success() { notification.notificationOccurred(.success); notification.prepare() }
     /// The learned tune is shown for the first time.
