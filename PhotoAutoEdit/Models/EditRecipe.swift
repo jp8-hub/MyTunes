@@ -245,18 +245,48 @@ struct EditRecipe: Codable, Equatable {
     /// Strength of an edit, or 0 when it is switched off.
     func amount(_ feature: EditFeature) -> Double { isActive(feature) ? self[feature].amount : 0 }
 
+    /// How many photos each learned value comes from (0 = set by hand on the MyTune screen).
+    var learnedFrom: [String: Int]?
+
+    func learnedCount(_ feature: EditFeature) -> Int? { learnedFrom?[feature.rawValue] }
+
+    mutating func setLearnedCount(_ feature: EditFeature, _ count: Int) {
+        if learnedFrom == nil { learnedFrom = [:] }
+        learnedFrom?[feature.rawValue] = count
+    }
+
+    /// The value to learn from what the user did on several photos. When the photos agree, their
+    /// average. When they disagree a lot (or go both ways), the smaller one: the median, clipped
+    /// toward 0, so a single strong edit never becomes the rule.
+    static func agreedValue(_ values: [Double]) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let mean = values.reduce(0, +) / Double(values.count)
+        let spread = (values.max() ?? 0) - (values.min() ?? 0)
+        let sameWay = values.allSatisfy { $0 > 0 } || values.allSatisfy { $0 < 0 }
+        if sameWay && spread <= 0.4 { return mean }
+        let sorted = values.sorted()
+        let n = sorted.count
+        let median = n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2
+        guard sameWay else { return abs(median) < 0.05 ? 0 : median }
+        // Same direction but far apart: the smaller of the middle values.
+        let magnitudes = values.map(abs).sorted()
+        let lowerMiddle = magnitudes[(n - 1) / 2]
+        return (median < 0 ? -1 : 1) * min(abs(median), lowerMiddle)
+    }
+
     /// Learns a profile from the edits the user made on their test photos.
-    /// An edit is kept when it was used on most of the photos, at the average strength used.
+    /// A slider becomes part of the tune only when it was changed on at least 2 photos (and on most of them).
     static func learned(from examples: [EditRecipe]) -> EditRecipe {
         guard !examples.isEmpty else { return .starter }
         var result = EditRecipe.starter
         for feature in EditFeature.allCases {
             if feature.isSliderOnly {
-                // Sliders: 0 means "not used". Keep the average of the photos where it was used,
-                // when it was used on most of them.
+                // Sliders: 0 means "not used".
                 let used = examples.filter { abs($0[feature].amount) >= 0.005 }
                 let values = used.map { $0[feature].amount }
-                let amount = values.count * 2 > examples.count ? values.reduce(0, +) / Double(values.count) : 0
+                let counts = values.count >= min(2, examples.count) && values.count * 2 > examples.count
+                let amount = counts ? agreedValue(values) : 0
+                if counts { result.setLearnedCount(feature, values.count) }
                 // For choices like lip colour, keep the one picked most often.
                 let options = used.compactMap { $0[feature].option }
                 let option = options.isEmpty
@@ -266,7 +296,8 @@ struct EditRecipe: Codable, Equatable {
                 continue
             }
             let used = examples.filter { $0[feature].enabled }
-            let enabled = used.count * 2 > examples.count
+            let enabled = used.count >= min(2, examples.count) && used.count * 2 > examples.count
+            if enabled { result.setLearnedCount(feature, used.count) }
             let amount = used.isEmpty
                 ? feature.defaultSetting.amount
                 : used.map { $0[feature].amount }.reduce(0, +) / Double(used.count)

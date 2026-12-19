@@ -108,7 +108,11 @@ final class EditSession: ObservableObject, Identifiable {
             } else {
                 Diag.log("Photo analysis failed: no CGImage from the preview")
             }
-            if let full = result?.0, let centres = focusCentres, full.people.count > 1 {
+            if let full = result?.0, let centres = focusCentres, centres.isEmpty {
+                // Several-photo editing, and none of the chosen people is in this photo.
+                self.analysis = full.focused(onPeople: [])
+                self.available = self.analysis?.availableFeatures() ?? []
+            } else if let full = result?.0, let centres = focusCentres, full.people.count > 1 {
                 let chosen = Array(Set(centres.compactMap { full.personIndex(nearest: $0) })).sorted()
                 self.selectedPerson = chosen.first
                 self.analysis = full.focused(onPeople: chosen)
@@ -235,12 +239,18 @@ final class EditSession: ObservableObject, Identifiable {
         var updated = profile
         for change in changesFromMyTune {
             var setting = updated[change.feature]
+            // Recency-weighted: this photo counts like one more photo, and at least 40 %, so newer
+            // habits win over time without one photo throwing the tune around.
+            let photos = updated.learnedCount(change.feature) ?? (abs(setting.amount) >= 0.005 ? 3 : 0)
+            let weight = photos == 0 ? 1 : max(0.4, 1 / Double(photos + 1))
             // Light and colour adapt to each photo, so remember the change on top of the usual value.
-            let usual = LookTarget.features.contains(change.feature) ? setting.amount + (change.to - change.from) : change.to
+            let wanted = LookTarget.features.contains(change.feature) ? setting.amount + (change.to - change.from) : change.to
+            let usual = setting.amount + (wanted - setting.amount) * weight
             setting.amount = min(max(usual, change.feature.range.lowerBound), change.feature.range.upperBound)
             setting.enabled = true
             setting.option = recipe[change.feature].option
             updated[change.feature] = setting
+            updated.setLearnedCount(change.feature, max(photos, 0) + 1)
         }
         // The learned look moves a third of the way to this photo, as if it were one more test photo.
         if var target = updated.lookTarget {
@@ -447,10 +457,12 @@ final class EditSession: ObservableObject, Identifiable {
     private func renderSharp(generation wanted: Int) async {
         guard let analysis else { return }
         let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes
-        let image = await Task.detached(priority: .userInitiated) {
-            PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth))
+        let (image, limited) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool) in
+            let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth))
+            return (image, Warper.lastLimited)
         }.value
         guard !Task.isCancelled, let image, wanted >= self.shownGeneration else { return }
+        if limited { appliedNote = "Shape edits toned down on this photo to keep the background clean" }
         preview = image
         shownGeneration = wanted
         shownIsSharp = true
@@ -467,8 +479,8 @@ final class EditSession: ObservableObject, Identifiable {
             guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
             var analysis = PhotoAnalysis.analyze(cg)
             // The same person as in the preview: the one at the same place in the photo.
-            if let centres, analysis.people.count > 1 {
-                analysis = analysis.focused(onPeople: Array(Set(centres.compactMap { analysis.personIndex(nearest: $0) })).sorted())
+            if let centres, centres.isEmpty || analysis.people.count > 1 {
+                analysis = analysis.focused(onCentres: centres)
             } else if let chosen, let index = analysis.personIndex(nearest: chosen) { analysis = analysis.focused(on: index) }
             let base = CIImage(cgImage: cg)
             let erased = PhotoEditor.erase(base, analysis: analysis, removePeople: recipe.isActive(.removePeople), strokes: strokes)

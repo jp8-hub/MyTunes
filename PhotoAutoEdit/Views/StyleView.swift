@@ -29,7 +29,12 @@ struct StyleView: View {
                     }
                     if store.isAutoApplied(group) {
                         ForEach(group.features) { feature in
-                            FeatureRow(feature: feature, setting: binding(for: feature))
+                            VStack(alignment: .leading, spacing: 2) {
+                                FeatureRow(feature: feature, setting: binding(for: feature))
+                                if let source = source(of: feature) {
+                                    Text(source).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
                 } header: {
@@ -59,7 +64,21 @@ struct StyleView: View {
                 set: { newValue in
                     var profile = store.profile ?? .starter
                     profile[feature] = newValue
+                    profile.setLearnedCount(feature, 0)
                     store.profile = profile
                 })
+    }
+
+    /// Where a value comes from, such as "learned from 3 photos" or "set by you".
+    private func source(of feature: EditFeature) -> String? {
+        guard let profile = store.profile else { return nil }
+        let setting = profile[feature]
+        let used = feature.isSwitchOnly ? setting.enabled : abs(setting.amount) >= 0.005
+        guard used else { return nil }
+        switch profile.learnedCount(feature) {
+        case 0?: return "set by you"
+        case let n?: return "learned from \(n) photo\(n == 1 ? "" : "s")"
+        case nil: return "learned from your setup photos"
+        }
     }
 }

@@ -60,6 +60,8 @@ enum SelfTest {
             await testSession(name, image: image)
             if name.hasSuffix("heic") { await testUserFlow(name, image: image, recipe: mine) }
         }
+        testLearning()
+        await testBatch()
         for (i, url) in privatePhotos.enumerated() {
             guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { continue }
             let name = "private-\(i + 1)"
@@ -200,6 +202,70 @@ enum SelfTest {
                     String(format: "%.1f s, mean change inside people %.1f, changed %d px, AI fill=%@", -t2.timeIntervalSinceNow,
                            d.meanInMask, d.changed, NeuralInpainter.lastFillUsedModel ? "yes" : "no"))
             }
+            return out
+        }.value
+        for r in report { record(r.name, r.passed, r.detail) }
+    }
+
+    // MARK: Learning
+
+    private static func testLearning() {
+        func photo(_ values: [EditFeature: Double]) -> EditRecipe {
+            var r = SelfTest.recipe(nil, 0)
+            for (f, v) in values { r[f] = FeatureSetting(enabled: true, amount: v) }
+            return r
+        }
+        let learned = EditRecipe.learned(from: [photo([.noseWidth: -0.2, .waist: -0.3, .hips: 0.5]),
+                                               photo([.noseWidth: -0.2, .waist: -0.9]),
+                                               photo([.waist: -0.4, .arms: -0.5])])
+        let nose = learned[.noseWidth].amount, waist = learned[.waist].amount
+        let hips = learned[.hips].amount, arms = learned[.arms].amount
+        record("learning: 2 of 3 photos counts", abs(nose + 0.2) < 0.01 && learned.learnedCount(.noseWidth) == 2,
+               "nose \(Int(nose * 100)) from \(learned.learnedCount(.noseWidth) ?? -1) photos")
+        record("learning: 1 of 3 photos is ignored", hips == 0 && arms == 0, "hips \(Int(hips * 100)), arms \(Int(arms * 100))")
+        record("learning: disagreeing values take the smaller", abs(waist + 0.4) < 0.01, "waist -30/-90/-40 -> \(Int((waist * 100).rounded()))")
+        record("learning: opposite directions cancel", EditRecipe.agreedValue([0.5, -0.5]) == 0, "+50/-50 -> \(EditRecipe.agreedValue([0.5, -0.5]))")
+    }
+
+    // MARK: Several photos
+
+    /// The same people in two different photos must be recognized as the same, and photos
+    /// without any chosen person must get no face or body edits.
+    private static func testBatch() async {
+        func load(_ name: String) -> CGImage? {
+            guard let url = Bundle.main.url(forResource: name, withExtension: nil), let data = try? Data(contentsOf: url),
+                  let image = UIImage(data: data) else { return nil }
+            return image.resized(maxSide: 1600).cgImage
+        }
+        guard let a = load("selftest-group.jpg"), let b = load("selftest-group-iphone.heic"), let c = load("selftest-portrait.jpg") else {
+            record("batch photos", false, "missing"); return
+        }
+        let report = await Task.detached { () -> [Result] in
+            var out: [Result] = []
+            let fa = PhotoAnalysis.analyze(a), fb = PhotoAnalysis.analyze(b), fc = PhotoAnalysis.analyze(c)
+            let pa = fa.faces.compactMap { FacePrints.print(of: $0, in: a) }
+            let pb = fb.faces.compactMap { FacePrints.print(of: $0, in: b) }
+            let pc = fc.faces.compactMap { FacePrints.print(of: $0, in: c) }
+            // Every face of the group photo has its twin in the other copy (taken from a different file and size).
+            let same = pa.map { p in pb.map { FacePrints.distance(p, $0) }.min() ?? .infinity }
+            let matched = same.filter { $0 < FacePrints.sameThreshold }.count
+            out.append(Result(name: "batch same person across photos", passed: !pa.isEmpty && matched * 10 >= pa.count * 8,
+                              detail: "\(matched)/\(pa.count) faces matched, distances \(same.map { String(format: "%.2f", $0) }.joined(separator: " "))"))
+            // Someone from another photo is not mistaken for them.
+            let other = pc.flatMap { p in pa.map { FacePrints.distance(p, $0) } }
+            let mixed = other.filter { $0 < FacePrints.sameThreshold }.count
+            out.append(Result(name: "batch different people kept apart", passed: mixed == 0 && !other.isEmpty,
+                              detail: "\(mixed) wrong matches, closest \(String(format: "%.2f", other.min() ?? -1))"))
+            // Nobody chosen in this photo: face and body stay as they are.
+            var recipe = SelfTest.recipe(.noseWidth, -1)
+            recipe[.waist] = FeatureSetting(enabled: true, amount: -1)
+            let untouched = AutoEditor.edit(c, recipe: recipe, focusCentres: [])
+            let neutral = AutoEditor.edit(c, recipe: SelfTest.recipe(nil, 0), focusCentres: [])
+            let d = SelfTest.diff(neutral.image, untouched.image)
+            out.append(Result(name: "batch nobody chosen = no face/body edits", passed: d.changed < 50, detail: "changed \(d.changed) px"))
+            let edited = AutoEditor.edit(c, recipe: recipe, focusCentres: nil)
+            let e = SelfTest.diff(neutral.image, edited.image)
+            out.append(Result(name: "batch chosen person edited", passed: e.changed > 200, detail: "changed \(e.changed) px"))
             return out
         }.value
         for r in report { record(r.name, r.passed, r.detail) }

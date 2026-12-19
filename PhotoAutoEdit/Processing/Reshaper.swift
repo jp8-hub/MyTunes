@@ -17,6 +17,8 @@ enum Reshaper {
         if recipe.isGroupEnabled(.body) {
           for body in analysis.bodiesToEdit {
             let mask = analysis.personBitmap
+            // Without the person's outline the room can't be kept still: no body edits then.
+            guard mask != nil else { Diag.log("Body edits skipped: no person outline"); continue }
             guard let scale = plausibleSize(of: body, in: analysis) else {
                 Diag.log("Body edits skipped: the found joints do not fit together")
                 continue
@@ -39,7 +41,13 @@ enum Reshaper {
                 }
                 return op
             }
-            if plan.legs == nil { plan.legs = legs(body, analysis: analysis, amount: recipe.amount(.lengthenLegs)) }
+            if plan.legs == nil {
+                plan.legs = legs(body, analysis: analysis, amount: recipe.amount(.lengthenLegs))
+                // Sitting, kneeling, crossed or bent legs: lengthen each leg along its own direction.
+                if plan.legs == nil {
+                    plan.ops += bentLegs(body, size: scale, mask: mask, amount: recipe.amount(.lengthenLegs))
+                }
+            }
           }
         }
         return plan
@@ -391,6 +399,41 @@ enum Reshaper {
         }
     }
 
+    /// Longer legs for legs that don't stand straight: the knee moves away from the hip along the
+    /// thigh, and the ankle and foot further along the shin, so each leg gets longer in the direction
+    /// it points. Only the person moves; the floor and furniture stay (the warper keeps them).
+    private static func bentLegs(_ body: BodyInfo, size: CGFloat, mask: MaskBitmap?, amount: Double) -> [WarpOp] {
+        guard amount > 0 else { return [] }
+        let j = body.joints
+        let a = CGFloat(amount)
+        let t = torso(body)
+        var ops: [WarpOp] = []
+        for (hipName, kneeName, ankleName) in [(Joint.leftHip, Joint.leftKnee, Joint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)] {
+            guard let knee = j[kneeName], let hip = j[hipName] ?? t?.hip else { continue }
+            let thigh = hypot(knee.x - hip.x, knee.y - hip.y)
+            guard thigh > size * 0.15 else { continue }   // seen end-on: nothing to lengthen in the picture
+            let thighDir = CGVector(dx: knee.x - hip.x, dy: knee.y - hip.y).normalized
+            let width = size * 0.3
+            if let ankle = j[ankleName] {
+                let shin = hypot(ankle.x - knee.x, ankle.y - knee.y)
+                let gain = (thigh + shin) * 0.1 * a
+                ops.append(WarpOp(kind: .push(direction: thighDir, shift: gain * 0.45), center: knee,
+                                  reachInside: max(shin, 8) * 0.8, reachOutside: thigh * 0.75, reachAlong: width))
+                if shin > size * 0.1 {
+                    let shinDir = CGVector(dx: ankle.x - knee.x, dy: ankle.y - knee.y).normalized
+                    ops.append(WarpOp(kind: .push(direction: shinDir, shift: gain * 0.55), center: ankle,
+                                      reachInside: shin * 0.6, reachOutside: shin * 0.7, reachAlong: width * 0.9))
+                }
+            } else {
+                // The shin runs out of the photo or is hidden: lengthen the thigh only.
+                let gain = thigh * 0.12 * a
+                ops.append(WarpOp(kind: .push(direction: thighDir, shift: gain), center: knee,
+                                  reachInside: thigh * 0.6, reachOutside: thigh * 0.75, reachAlong: width))
+            }
+        }
+        return ops
+    }
+
     private static func legs(_ body: BodyInfo, analysis: PhotoAnalysis, amount: Double) -> LegStretch? {
         guard amount > 0, let t = torso(body) else { return nil }
         let knees = [body.joints[.leftKnee], body.joints[.rightKnee]].compactMap { $0 }
@@ -492,7 +535,7 @@ extension PhotoAnalysis {
     static func missingReason(for feature: EditFeature) -> String {
         switch feature.group {
         case .face: return feature == .whitenTeeth ? "no teeth showing" : "no face found"
-        case .body: return feature == .lengthenLegs ? "only for standing, straight legs" : "body not found"
+        case .body: return feature == .lengthenLegs ? "legs not visible" : "body not found"
         case .background:
             switch feature {
             case .removePeople: return "no other people"

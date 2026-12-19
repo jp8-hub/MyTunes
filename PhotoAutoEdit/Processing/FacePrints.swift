@@ -49,6 +49,20 @@ enum FacePrints {
 }
 
 extension PhotoAnalysis {
+    /// Face and body edits only for the people at `centres` (0...1, bottom-left); for the main
+    /// person when nil; for nobody when empty.
+    func focused(onCentres centres: [CGPoint]?) -> PhotoAnalysis {
+        guard let centres else {
+            if people.count > 1, let main = mainIndex { return focused(on: main) }
+            return self
+        }
+        if centres.isEmpty { return focused(onPeople: []) }
+        if people.count > 1 {
+            return focused(onPeople: Array(Set(centres.compactMap { personIndex(nearest: $0) })).sorted())
+        }
+        return self
+    }
+
     /// Which person (index into `people`) a face belongs to, when there are several people.
     func personIndex(of face: FaceInfo) -> Int? {
         people.firstIndex { $0.mask.contains(face.bounds.center) } ?? personIndex(nearest: CGPoint(

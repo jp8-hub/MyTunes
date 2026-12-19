@@ -11,11 +11,11 @@ enum AutoEditor {
         var recipe: EditRecipe
     }
 
-    static func edit(_ cgImage: CGImage, recipe: EditRecipe) -> Result {
+    /// `focusCentres`: where the chosen people are (0...1, bottom-left). Nil: the main person.
+    /// Empty: nobody in this photo gets face or body edits.
+    static func edit(_ cgImage: CGImage, recipe: EditRecipe, focusCentres: [CGPoint]? = nil) -> Result {
         let source = CIImage(cgImage: cgImage)
-        var analysis = PhotoAnalysis.analyze(cgImage)
-        // Several people: the edits are for the main one (biggest, nearest the middle).
-        if analysis.people.count > 1, let main = analysis.mainIndex { analysis = analysis.focused(on: main) }
+        let analysis = PhotoAnalysis.analyze(cgImage).focused(onCentres: focusCentres)
         var recipe = recipe
         if let target = recipe.lookTarget, recipe.isTuneOn(.background) {
             recipe = LookMatcher.match(source, recipe: recipe, target: target)

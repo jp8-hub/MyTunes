@@ -83,7 +83,87 @@ enum Warper {
     /// Only the Mac test harness turns this off, to compare with the old behaviour.
     nonisolated(unsafe) static var keepsBackground = true
 
+    /// Set when the last warp was toned down or left out because it would have changed the
+    /// background (the safety net; with a person mask this should never happen).
+    nonisolated(unsafe) static var lastLimited = false
+
+    /// Safety net: a shape edit may move the person, never the room. When a result changes more
+    /// than 1 % of the background, the edit is tried at half strength, and otherwise left out.
     static func apply(_ plan: WarpPlan, to image: CIImage) -> CIImage {
+        lastLimited = false
+        guard !plan.isEmpty else { return image }
+        // No person outline: no way to keep the background still, so no body or leg moves at all.
+        guard plan.mask != nil || !keepsBackground else {
+            var facesOnly = plan
+            facesOnly.legs = nil
+            return facesOnly.ops.isEmpty ? image : applyUnchecked(facesOnly, to: image)
+        }
+        let result = applyChecked(plan, to: image)
+        return result
+    }
+
+    private static func applyChecked(_ plan: WarpPlan, to image: CIImage) -> CIImage {
+        let first = applyUnchecked(plan, to: image)
+        guard let mask = plan.mask, keepsBackground else { return first }
+        // Only where the moves reach can anything change (the whole photo for longer legs).
+        var area: CGRect? = nil
+        if plan.legs == nil {
+            var reach = CGRect.null
+            for op in plan.ops { reach = reach.union(op.bounds) }
+            area = reach.offsetBy(dx: image.extent.minX, dy: image.extent.minY).insetBy(dx: -8, dy: -8)
+        }
+        let changed = backgroundChange(image, first, mask: mask, within: area)
+        if changed <= 0.01 { return first }
+        var half = plan
+        half.ops = plan.ops.map { op in
+            var o = op
+            if case .push(let d, let shift) = op.kind { o.kind = .push(direction: d, shift: shift / 2) }
+            if case .magnify(let k) = op.kind { o.kind = .magnify(strength: k / 2) }
+            return o
+        }
+        half.legs = plan.legs.map { var l = $0; l.amount /= 2; return l }
+        let second = applyUnchecked(half, to: image)
+        let changedHalf = backgroundChange(image, second, mask: mask, within: area)
+        lastLimited = true
+        Diag.log(String(format: "Safety net: shape edits changed %.1f%% of the background; half strength %.1f%%", changed * 100, changedHalf * 100))
+        return changedHalf <= 0.01 ? second : image
+    }
+
+    /// Share of background pixels (well away from any person) that changed visibly. Both images
+    /// are read at full size (shrinking them first would itself change pixels) and checked on a grid.
+    static func backgroundChange(_ a: CIImage, _ b: CIImage, mask: MaskBitmap, within area: CGRect? = nil) -> Double {
+        let full = a.extent.integral
+        let extent = (area ?? full).intersection(full).integral
+        guard !extent.isNull, extent.width > 8, extent.height > 8,
+              let pa = RGBABitmap(image: a, extent: extent), let pb = RGBABitmap(image: b, extent: extent) else { return 0 }
+        let local = CGRect(x: extent.minX - full.minX, y: extent.minY - full.minY, width: extent.width, height: extent.height)
+        return backgroundChange(pa, pb, mask: extent == full ? mask : mask.cropped(to: local))
+    }
+
+    static func backgroundChange(_ pa: RGBABitmap, _ pb: RGBABitmap, mask: MaskBitmap) -> Double {
+        let w = pa.width, h = pa.height
+        guard pb.width == w, pb.height == h else { return 1 }
+        let step = max(1, max(w, h) / 320)
+        let r = Float(w) * 0.03
+        var total = 0, changed = 0
+        for y in stride(from: step / 2, to: h, by: step) {
+            for x in stride(from: step / 2, to: w, by: step) {
+                let fx = Float(x) + 0.5, fy = Float(y) + 0.5
+                var near = false
+                for (ox, oy) in [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)] as [(Float, Float)]
+                where mask.sample(x: fx + ox, y: fy + oy, imageWidth: w, imageHeight: h) > 0.1 { near = true; break }
+                if near { continue }
+                total += 1
+                let o = (y * w + x) * 4
+                let d = abs(Int(pa.pixels[o]) - Int(pb.pixels[o])) + abs(Int(pa.pixels[o + 1]) - Int(pb.pixels[o + 1]))
+                    + abs(Int(pa.pixels[o + 2]) - Int(pb.pixels[o + 2]))
+                if d > 40 { changed += 1 }
+            }
+        }
+        return total > 50 ? Double(changed) / Double(total) : 0
+    }
+
+    static func applyUnchecked(_ plan: WarpPlan, to image: CIImage) -> CIImage {
         guard !plan.isEmpty else { return image }
         var plan = plan
         if !keepsBackground { plan.mask = nil }
@@ -101,13 +181,15 @@ enum Warper {
                 let local = CGRect(x: region.minX - extent.minX, y: region.minY - extent.minY, width: region.width, height: region.height)
                 guard let part = RGBABitmap(image: image, extent: region) else { return image }
                 let warped = warpLocal(part, ops: ops, mask: plan.mask?.cropped(to: local))
-                return warped.ciImage(at: region.origin).composited(over: image).cropped(to: image.extent)
+                return warped.onlyChanges(from: part).ciImage(at: region.origin).composited(over: image).cropped(to: image.extent)
             }
         }
-        guard var bitmap = RGBABitmap(image: image, extent: extent) else { return image }
+        guard let original = RGBABitmap(image: image, extent: extent) else { return image }
+        var bitmap = original
         if !plan.ops.isEmpty { bitmap = warpLocal(bitmap, ops: plan.ops, mask: plan.mask) }
         if let legs = plan.legs { bitmap = stretchRows(bitmap, legs: legs, mask: plan.mask) }
-        return bitmap.ciImage(at: extent.origin)
+        // Pixels that didn't move come from the photo itself, so bright (HDR) colours stay exactly as they were.
+        return bitmap.onlyChanges(from: original).ciImage(at: extent.origin).composited(over: image).cropped(to: image.extent)
     }
 
     /// Backward mapping: every output pixel reads the source at `p + displacement(p)`.
@@ -386,6 +468,25 @@ struct RGBABitmap {
             PhotoEditor.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: w * 4,
                                        bounds: extent, format: .RGBA8, colorSpace: Self.colorSpace)
         }
+    }
+
+    /// This bitmap with every pixel that is the same as in `original` made fully transparent,
+    /// to lay over the untouched photo.
+    func onlyChanges(from original: RGBABitmap) -> RGBABitmap {
+        var result = self
+        guard original.pixels.count == pixels.count else { return self }
+        result.pixels.withUnsafeMutableBufferPointer { out in
+            original.pixels.withUnsafeBufferPointer { org in
+                var i = 0
+                while i < out.count {
+                    if out[i] == org[i] && out[i + 1] == org[i + 1] && out[i + 2] == org[i + 2] && out[i + 3] == org[i + 3] {
+                        out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0
+                    }
+                    i += 4
+                }
+            }
+        }
+        return result
     }
 
     func ciImage(at origin: CGPoint) -> CIImage {
