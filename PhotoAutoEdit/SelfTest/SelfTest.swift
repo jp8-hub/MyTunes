@@ -67,6 +67,7 @@ enum SelfTest {
         await testExportAndExtension()
         await testSavedMatchesPreview()
         testRedoSetup()
+        await testPersonLayer()
         for name in ["selftest-group.jpg", "selftest-side-iphone.heic"] {
             if let url = Bundle.main.url(forResource: name, withExtension: nil), let image = UIImage(contentsOfFile: url.path) {
                 await testStress(name, image: image)
@@ -138,11 +139,24 @@ enum SelfTest {
                 var all: [[FaceMatch.Face]] = []
                 for (i, cg) in privates.enumerated() { all.append(faces(in: cg, photo: i)) }
                 var sure = 0, asked = 0, wrongSure = 0
+                // Who the user is in each photo: the only face, or (with several) the face whose hair
+                // colour matches the user's in the one-face photos. Not the biggest face: in a photo
+                // with a friend the friend's face can be a few pixels bigger.
+                let alone = all.filter { $0.count == 1 }.compactMap { $0[0].signature.hair }
+                let truth: [Int?] = all.map { faces -> Int? in
+                    if faces.count <= 1 { return faces.isEmpty ? nil : 0 }
+                    guard !alone.isEmpty else { return faces.indices.max { faces[$0].signature.width < faces[$1].signature.width } }
+                    return faces.indices.min { a, b in
+                        let da = alone.compactMap { FaceSignature.colourDistance(faces[a].signature.hair, $0) }.min() ?? 9
+                        let db = alone.compactMap { FaceSignature.colourDistance(faces[b].signature.hair, $0) }.min() ?? 9
+                        return da < db
+                    }
+                }
                 for i in all.indices {
-                    // Saved faces: the biggest face of every other photo (the user is the main person in these tests).
-                    let refs = all.indices.filter { $0 != i }.compactMap { j in all[j].max { $0.signature.width < $1.signature.width }?.signature }
+                    // Saved faces: the user's face in every other photo.
+                    let refs = all.indices.filter { $0 != i }.compactMap { j in truth[j].map { all[j][$0].signature } }
                     let votes = FaceMatch.me(all[i], mine: refs, notMine: [])
-                    let biggest = all[i].indices.max { all[i][$0].signature.width < all[i][$1].signature.width }
+                    let biggest = truth[i]
                     for k in votes.indices {
                         if votes[k] == .sure { if k == biggest { sure += 1 } else { wrongSure += 1 } }
                         if votes[k] == .maybe { asked += 1 }
@@ -227,6 +241,57 @@ enum SelfTest {
 
     /// "Redo setup" keeps the tune until done, and Cancel brings everything back (the user's real
     /// profile is left exactly as it was).
+    /// Body edits move only the person: background pixels away from the person stay exactly as
+    /// they were, and what a slimmer arm, waist or leg uncovers is filled from the clean plate.
+    private static func testPersonLayer() async {
+        var urls = ["selftest-portrait.jpg", "selftest-side.jpg"].compactMap { Bundle.main.url(forResource: $0, withExtension: nil) }
+        urls += privatePhotos
+        for url in urls {
+            let name = url.lastPathComponent.count > 18 ? String(url.lastPathComponent.prefix(8)) : url.lastPathComponent
+            let result = await Task.detached(priority: .userInitiated) { () -> (Bool, String)? in
+                autoreleasepool {
+                    guard let data = try? Data(contentsOf: url), let image = UIImage(data: data)?.resized(maxSide: 1600),
+                          let cg = image.cgImage else { return nil }
+                    let analysis = PhotoAnalysis.analyze(cg)
+                    guard let mask = analysis.personBitmap else { return nil }
+                    let source = CIImage(cgImage: cg)
+                    let start = Date()
+                    guard let plate = PersonLayer.cleanPlate(source, analysis: analysis) else { return (false, "no clean plate") }
+                    let plateTime = -start.timeIntervalSinceNow
+                    let base = PhotoEditor.render(source, analysis: analysis, recipe: SelfTest.recipe(nil, 0))
+                    guard let pa = RGBABitmap(image: base, extent: base.extent) else { return nil }
+                    var worst = 0, tried: [String] = []
+                    for feature in [EditFeature.arms, .waist, .legWidth, .upperArms] {
+                        PersonLayer.lastMovedMask = nil
+                        let edited = PhotoEditor.render(source, analysis: analysis, recipe: SelfTest.recipe(feature, -1), cleanPlate: plate)
+                        guard let moved = PersonLayer.lastMovedMask, let pb = RGBABitmap(image: edited, extent: base.extent),
+                              let pm = RGBABitmap(image: moved, extent: base.extent) else { continue }
+                        tried.append(feature.rawValue)
+                        let w = pa.width, h = pa.height, r = Float(max(w, h)) * 0.015
+                        var changed = 0
+                        for y in stride(from: 0, to: h, by: 2) {
+                            for x in stride(from: 0, to: w, by: 2) {
+                                var near = false
+                                outer: for k in [Float(0), 0.33, 0.66, 1] {
+                                    for (ox, oy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)] as [(Float, Float)]
+                                    where mask.sample(x: Float(x) + ox * r * k, y: Float(y) + oy * r * k, imageWidth: w, imageHeight: h) > 0.02 { near = true; break outer }
+                                }
+                                if near || pm.pixels[(y * w + x) * 4] > 3 { continue }
+                                let o = (y * w + x) * 4
+                                let d = abs(Int(pa.pixels[o]) - Int(pb.pixels[o])) + abs(Int(pa.pixels[o + 1]) - Int(pb.pixels[o + 1]))
+                                    + abs(Int(pa.pixels[o + 2]) - Int(pb.pixels[o + 2]))
+                                if d > 6 { changed += 1 }
+                            }
+                        }
+                        worst = max(worst, changed)
+                    }
+                    return (worst == 0, String(format: "%@: background pixels changed away from the person %d (worst), plate %.1f s", tried.joined(separator: ", "), worst, plateTime))
+                }
+            }.value
+            if let result { record("person layer \(name)", result.0, result.1) }
+        }
+    }
+
     @MainActor private static func testRedoSetup() {
         let store = ProfileStore()
         guard let profile = store.profile, !store.isRedoingSetup else { record("redo setup keeps the tune", true, "skipped: no profile yet"); return }
@@ -432,7 +497,7 @@ enum SelfTest {
                                        plan.ops.count + (plan.legs == nil ? 0 : 1), plan.maxShift, d.changed, d.maxDiff, ms))
                     _ = draft
                 }
-                if [.noseWidth, .faceWidth, .faceHeight, .eyeSize, .doubleChin, .arms, .waist, .shoulders, .hips, .lengthenLegs].contains(feature),
+                if [.noseWidth, .faceWidth, .faceHeight, .eyeSize, .doubleChin, .arms, .waist, .shoulders, .hips, .legWidth, .lengthenLegs].contains(feature),
                    available.contains(feature) {
                     let r = SelfTest.recipe(feature, feature == .lengthenLegs ? 1 : -1)
                     let plan = Reshaper.plan(for: analysis, recipe: r)

@@ -181,7 +181,7 @@ enum PhotoEditor {
 
     /// Applies every edit except erasing (see `erase`).
     static func render(_ source: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe,
-                       smoothStrokes: [BrushStroke] = []) -> CIImage {
+                       smoothStrokes: [BrushStroke] = [], cleanPlate: CIImage? = nil) -> CIImage {
         let extent = source.extent
         var image = source
 
@@ -215,7 +215,29 @@ enum PhotoEditor {
 
         // 3. Shape: real liquify moves on the face and body outline.
         let plan = Reshaper.plan(for: analysis, recipe: recipe)
-        image = Warper.apply(plan, to: image.cropped(to: extent))
+        if !plan.isEmpty, var plate = cleanPlate, plan.mask != nil {
+            // The person as their own layer over the untouched background (see PersonLayer).
+            // "Longer legs" moves the feet over the floor: it keeps its own checked method.
+            var shapeRecipe = recipe, legRecipe = recipe
+            shapeRecipe[.lengthenLegs] = FeatureSetting(enabled: true, amount: 0)
+            for feature in EditFeature.allCases where feature.isShape && feature != .lengthenLegs {
+                legRecipe[feature] = FeatureSetting(enabled: true, amount: 0)
+            }
+            plate = plate.transformed(by: CGAffineTransform(scaleX: extent.width / plate.extent.width, y: extent.height / plate.extent.height))
+            plate = plate.transformed(by: CGAffineTransform(translationX: extent.minX - plate.extent.minX, y: extent.minY - plate.extent.minY))
+            if blur > 0 {
+                plate = plate.clampedToExtent().applyingGaussianBlur(sigma: Double(max(extent.width, extent.height)) * 0.01 * blur).cropped(to: extent)
+            }
+            Warper.lastLimited = false
+            let shapes = Reshaper.plan(for: analysis, recipe: shapeRecipe)
+            if let mask = shapes.mask, !shapes.isEmpty {
+                image = PersonLayer.apply(shapes, to: image.cropped(to: extent), plate: plate, mask: mask)
+            }
+            let legs = Reshaper.plan(for: analysis, recipe: legRecipe)
+            if !legs.isEmpty { image = Warper.apply(legs, to: image.cropped(to: extent)) }
+        } else {
+            image = Warper.apply(plan, to: image.cropped(to: extent))
+        }
 
         // 4. Lighting and colour of the whole picture.
         image = applyLighting(to: image, recipe: recipe)
@@ -336,28 +358,52 @@ enum PhotoEditor {
         let lipBox = face.outerLips.count > 2 ? face.outerLips.boundingBox : nil
         let noseLow = face.nose.min(by: { $0.y < $1.y })
 
-        // Blush: soft colour on the apples of the cheeks, between eye and mouth corner, a bit outward.
+        // Blush: a soft gradient on the apple of each cheek, swept up along the cheekbone toward the
+        // temple, below the outer eye corner and clear of nose, mouth, eyes and hair. Its size follows
+        // each eye, so on a turned face the far cheek gets a narrower (foreshortened) touch.
         let blush = recipe.amount(.blush)
         if blush > 0, eyeList.count == 2 {
             let shade = EditFeature.blush.shade(recipe[.blush].option)
             let faceMidX = eyeList.map(\.centre.x).reduce(0, +) / 2
-            let mouthY = lipBox?.midY ?? (face.bounds.minY + face.bounds.height * 0.25)
-            let spots: [MaskPainter.Shape] = eyeList.map { eye in
+            let widest = eyeList.map(\.width).max() ?? 1
+            let noseTipY = noseLow?.y ?? (eyeList[0].centre.y - fw * 0.25)
+            var spots: [MaskPainter.Shape] = []
+            var centres: [CGPoint] = []
+            for eye in eyeList {
                 let out: CGFloat = eye.centre.x < faceMidX ? -1 : 1
-                let c = CGPoint(x: eye.centre.x + out * fw * 0.06, y: eye.centre.y - (eye.centre.y - mouthY) * 0.5)
-                let r = fw * 0.15
-                return .ellipse(CGRect(x: c.x - r * 1.1, y: c.y - r * 0.8, width: r * 2.2, height: r * 1.6))
+                // A cheek turned away (eye much narrower) is mostly hidden: only a small touch, or none.
+                let facing = eye.width / widest
+                guard facing > 0.45 else { continue }
+                let drop = max(eye.width * 0.5, eye.centre.y - noseTipY)
+                let c = CGPoint(x: eye.centre.x + out * eye.width * 0.3, y: eye.centre.y - drop * 0.72)
+                let a = eye.width * 0.78, b = a * 0.5
+                let tilt = out * 0.33   // rises outward, toward the temple
+                let ring = (0..<24).map { i -> CGPoint in
+                    let t = CGFloat(i) / 24 * 2 * .pi
+                    let x = a * cos(t), y = b * sin(t)
+                    return CGPoint(x: c.x + x * cos(tilt) - y * sin(tilt), y: c.y + x * sin(tilt) + y * cos(tilt))
+                }
+                spots.append(.polygon(ring))
+                centres.append(c)
             }
-            let mask = painter.mask(spots, cutouts: eyeList.map { .ellipse($0.points.boundingBox.grown(by: 1.6)) }, feather: fw * 0.07)
-            // Multiply keeps the skin's light and texture; the colour is lifted so it tints rather than darkens.
-            let tint = colour(shade, extent).applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0.7, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.7, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: 0.7, w: 0), "inputBiasVector": CIVector(x: 0.3, y: 0.3, z: 0.3, w: 0)])
-            let tinted = multiply(image, tint).cropped(to: extent)
-            image = blend(tinted, over: image, mask: mask, strength: min(1, 0.45 + 0.55 * blush))
+            var keepOut: [MaskPainter.Shape] = eyeList.map { .ellipse($0.points.boundingBox.grown(by: 1.7)) }
+            if face.nose.count > 2 { keepOut.append(.ellipse(face.nose.boundingBox.grown(by: 1.25))) }
+            if let lipBox { keepOut.append(.ellipse(lipBox.grown(by: 1.35))) }
+            if !spots.isEmpty {
+                let soft = painter.mask(spots, cutouts: keepOut, feather: widest * 0.32)
+                // Only on skin: pixels whose colour is close to the cheek's own (no hair, no background).
+                let mask = multiply(soft, skinLike(image, at: centres, radius: widest * 0.25)).cropped(to: extent)
+                let tint = colour(shade, extent).applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 0.75, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.75, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 0.75, w: 0), "inputBiasVector": CIVector(x: 0.25, y: 0.25, z: 0.25, w: 0)])
+                let tinted = multiply(image, tint).cropped(to: extent)
+                image = blend(tinted, over: image, mask: mask, strength: 0.45 + 0.55 * blush)
+            }
         }
 
-        // Mascara: darker, thicker and longer-looking lashes along the upper lid (no liner, no shadow).
+        // Mascara: works on the lashes themselves. Lash pixels (darker than the lid skin around them,
+        // in a band over the upper lid) get darker, and a little longer and fuller by growing each lash
+        // upward a few pixels. Skin between the lashes stays skin: never a painted bar.
         let mascara = recipe.amount(.mascara)
         if mascara > 0, !eyeList.isEmpty {
             let shade = EditFeature.mascara.shade(recipe[.mascara].option)
@@ -366,52 +412,58 @@ enum PhotoEditor {
             for eye in eyeList {
                 let upper = eye.points.filter { $0.y >= eye.centre.y - eye.height * 0.1 }.sorted { $0.x < $1.x }
                 guard upper.count >= 2 else { continue }
-                let lifted = upper.map { CGPoint(x: $0.x, y: $0.y + eye.height * 0.25) }
-                bands.append(.line(lifted, width: eye.height * 0.7))
+                bands.append(.line(upper.map { CGPoint(x: $0.x, y: $0.y + eye.height * 0.35) }, width: eye.height * 0.95))
                 let low = eye.points.filter { $0.y < eye.centre.y }.sorted { $0.x < $1.x }
-                if low.count >= 2 { lower.append(.line(low.map { CGPoint(x: $0.x, y: $0.y - eye.height * 0.08) }, width: eye.height * 0.25)) }
+                if low.count >= 2 { lower.append(.line(low.map { CGPoint(x: $0.x, y: $0.y - eye.height * 0.1) }, width: eye.height * 0.3)) }
             }
             let inside = eyeList.map { MaskPainter.Shape.polygon($0.points) }
-            let band = painter.mask(bands, cutouts: inside, feather: max(0.6, fw * 0.006))
-            let lowBand = painter.mask(lower, cutouts: inside, feather: max(0.6, fw * 0.006))
             let h = eyeList.map(\.height).max() ?? fw * 0.05
-            // Stretching the dark lash pixels upward and a little sideways = longer, fuller lashes.
-            let longer = image.clampedToExtent()
-                .applyingFilter("CIMorphologyRectangleMinimum", parameters: ["inputWidth": max(1, h * 0.09), "inputHeight": max(3, h * 0.45)])
+            let band = painter.mask(bands, cutouts: inside, feather: max(0.8, h * 0.12))
+            let lowBand = painter.mask(lower, cutouts: inside, feather: max(0.6, h * 0.08))
+            let lashes = darkDetail(image, sigma: max(1.5, h * 0.35), gain: 5)
+            let upperLashes = multiply(band, lashes).cropped(to: extent)
+            // Longer, fuller: each lash's mask grown upward and sideways by a hair's width only.
+            let grown = upperLashes.clampedToExtent()
+                .applyingFilter("CIMorphologyRectangleMaximum", parameters: ["inputWidth": max(1, h * 0.06), "inputHeight": max(3, h * 0.3)])
+                .transformed(by: CGAffineTransform(translationX: 0, y: h * 0.1))
                 .cropped(to: extent)
-            // Only pixels clearly darker than the lid skin around them count as lashes.
-            let lid = image.clampedToExtent().applyingGaussianBlur(sigma: Double(max(1.5, h * 0.6))).cropped(to: extent)
-            let ratio = luminance(lid).applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: luminance(longer)])
-            let lashes = levels(ratio, -4, 3.0)
-            let coloured = multiply(longer, colour(shade, extent).applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0.6, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.6, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: 0.6, w: 0)])).cropped(to: extent)
-            let darker = coloured.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.4 * mascara])
-            let upperMask = multiply(band, lashes).cropped(to: extent)
-            image = blend(darker, over: image, mask: upperMask, strength: min(1, 0.5 + 0.5 * mascara))
-            let lowerMask = multiply(lowBand, lashes).cropped(to: extent)
-            image = blend(darker, over: image, mask: lowerMask, strength: 0.4 * mascara)
+            let ink = multiply(image, colour(shade, extent).applyingFilter("CIColorMatrix", parameters: [
+                "inputBiasVector": CIVector(x: 0.12, y: 0.12, z: 0.12, w: 0)])).cropped(to: extent)
+            image = blend(ink, over: image, mask: multiply(grown, band).cropped(to: extent), strength: 0.35 * mascara)
+            image = blend(ink, over: image, mask: upperLashes, strength: min(1, 0.45 + 0.5 * mascara))
+            image = blend(ink, over: image, mask: multiply(lowBand, lashes).cropped(to: extent), strength: 0.3 * mascara)
         }
 
-        // Brows: fuller and more defined, in the chosen colour, following the brow's own shape.
+        // Brows: only the brow hairs themselves (darker than the skin around them, inside the brow's
+        // own outline) take the chosen colour; their texture stays, and only tiny gaps between hairs
+        // are filled. Nothing is painted beyond the natural brow.
         let brows = recipe.amount(.brows)
         if brows > 0 {
             let shade = EditFeature.brows.shade(recipe[.brows].option)
             let lines = [face.leftBrow, face.rightBrow].filter { $0.count >= 3 }
             if !lines.isEmpty {
-                let thickness = fw * 0.04
+                let thickness = fw * 0.03
                 let shapes: [MaskPainter.Shape] = lines.flatMap { pts -> [MaskPainter.Shape] in
                     [.polygon(pts), .line(pts.sorted { $0.x < $1.x }, width: thickness)]
                 }
-                let mask = painter.mask(shapes, cutouts: eyeList.map { .polygon($0.points) }, feather: fw * 0.012)
-                // Fill the gaps between hairs a little, then colour them.
-                let filled = image.clampedToExtent()
-                    .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: max(1, fw * 0.006)]).cropped(to: extent)
-                let tone = colour(shade, extent).applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: 1.6, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 1.6, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: 1.6, w: 0)]).applyingFilter("CIColorClamp")
-                let coloured = multiply(filled, tone).cropped(to: extent)
-                image = blend(coloured, over: image, mask: mask, strength: 0.6 * brows)
+                let region = painter.mask(shapes, cutouts: eyeList.map { .ellipse($0.points.boundingBox.grown(by: 1.3)) }, feather: fw * 0.012)
+                let hair = darkDetail(image, sigma: max(2, fw * 0.03), gain: 5)
+                // Tiny gaps between hairs: the hair mask blurred by about one hair's width.
+                let gaps = hair.clampedToExtent().applyingGaussianBlur(sigma: Double(max(0.6, fw * 0.003))).cropped(to: extent)
+                var hairs = multiply(region, hair.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: levels(gaps, 0.7, 0)]))
+                    .clampedToExtent().applyingGaussianBlur(sigma: Double(max(0.5, fw * 0.002))).cropped(to: extent)
+                // Brows sit in skin: where the surroundings are mostly head hair (a strand over the
+                // forehead), nothing is coloured.
+                if eyeList.count == 2 {
+                    let cheeks = eyeList.map { CGPoint(x: $0.centre.x, y: $0.centre.y - fw * 0.15) }
+                    let skin = skinLike(image, at: cheeks, radius: fw * 0.06).clampedToExtent()
+                        .applyingGaussianBlur(sigma: Double(fw * 0.035)).cropped(to: extent)
+                    hairs = multiply(hairs, levels(skin, 2.2, -0.15)).cropped(to: extent)
+                }
+                let local = image.clampedToExtent().applyingGaussianBlur(sigma: Double(max(2, fw * 0.02))).cropped(to: extent)
+                let coloured = Self.recolourKernel?.apply(extent: extent, arguments: [image, local,
+                    CIVector(x: pow(shade.rgb.red, 2.2), y: pow(shade.rgb.green, 2.2), z: pow(shade.rgb.blue, 2.2))]) ?? image
+                image = blend(coloured, over: image, mask: hairs, strength: 0.5 + 0.5 * brows)
             }
         }
 
@@ -475,7 +527,7 @@ enum PhotoEditor {
                 let evened = liftDark(image, cheek, local, 1)
                     .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 0.12])
                     .applyingFilter("CIColorClamp").cropped(to: extent)
-                image = blend(evened, over: image, mask: mask, strength: min(1, 0.5 + 0.5 * circles))
+                image = blend(evened, over: image, mask: mask, strength: min(1, 0.58 + 0.42 * circles))
             }
         }
 
@@ -519,6 +571,61 @@ enum PhotoEditor {
     }
 
     // Core Image's own blend filters clamp below 0 and add alpha, so signed maths needs small kernels.
+    /// Grey: how much darker each pixel is than its surroundings (lashes, brow hairs), 0…1.
+    private static let darkKernel = CIColorKernel(source: """
+        kernel vec4 darkDetail(__sample a, __sample b, float k) {
+            float la = dot(a.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float lb = dot(b.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float d = clamp(((lb - la) / max(lb, 0.05) - 0.06) * k, 0.0, 1.0);
+            return vec4(d, d, d, 1.0);
+        }
+        """)
+    /// Hair in a new colour with its own light and dark strands: colour × (pixel ÷ local average).
+    private static let recolourKernel = CIColorKernel(source: """
+        kernel vec4 recolour(__sample a, __sample b, vec3 shade) {
+            float la = dot(a.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float lb = dot(b.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float t = clamp(la / max(lb, 0.03), 0.35, 1.2);
+            vec3 hair = shade * t;
+            // Never lighter than the hair already is: the brow only gets darker and takes the colour.
+            float lh = dot(hair, vec3(0.2126, 0.7152, 0.0722));
+            // and always a little deeper than before, so already dark brows get richer too.
+            if (lh > la * 0.8) { hair *= la * 0.8 / max(lh, 0.001); }
+            return vec4(clamp(hair, 0.0, 1.0), a.a);
+        }
+        """)
+    /// Grey: how close each pixel's colour is to the average skin colour at `points` (1 = same).
+    private static let skinKernel = CIColorKernel(source: """
+        kernel vec4 skinLike(__sample a, vec3 ref) {
+            float d = distance(a.rgb, ref);
+            float v = clamp(1.0 - (d - 0.1) * 5.0, 0.0, 1.0);
+            return vec4(v, v, v, 1.0);
+        }
+        """)
+
+    private static func darkDetail(_ image: CIImage, sigma: CGFloat, gain: CGFloat) -> CIImage {
+        let extent = image.extent
+        let blurred = image.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: extent)
+        return darkKernel?.apply(extent: extent, arguments: [image, blurred, gain]) ?? CIImage(color: .black).cropped(to: extent)
+    }
+
+    private static func skinLike(_ image: CIImage, at points: [CGPoint], radius: CGFloat) -> CIImage {
+        let extent = image.extent
+        var sum = (0.0, 0.0, 0.0), n = 0.0
+        for p in points {
+            let box = CGRect(x: extent.minX + p.x - radius, y: extent.minY + p.y - radius, width: radius * 2, height: radius * 2).intersection(extent)
+            guard !box.isNull, box.width >= 1 else { continue }
+            let avg = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: box)])
+            var px = [Float](repeating: 0, count: 4)
+            context.render(avg, toBitmap: &px, rowBytes: 16, bounds: avg.extent, format: .RGBAf, colorSpace: nil)
+            sum.0 += Double(px[0]); sum.1 += Double(px[1]); sum.2 += Double(px[2]); n += 1
+        }
+        guard n > 0 else { return CIImage(color: .white).cropped(to: extent) }
+        let ref = CIVector(x: sum.0 / n, y: sum.1 / n, z: sum.2 / n)
+        return (skinKernel?.apply(extent: extent, arguments: [image, ref]) ?? CIImage(color: .white))
+            .clampedToExtent().applyingGaussianBlur(sigma: Double(max(1, radius * 0.15))).cropped(to: extent)
+    }
+
     private static let mixKernel = CIColorKernel(source:
         "kernel vec4 mixDetail(__sample a, __sample b, __sample c, float k) { return vec4(a.rgb + k * (b.rgb - c.rgb), a.a); }")
     private static let liftKernel = CIColorKernel(source:

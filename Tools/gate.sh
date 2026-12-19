@@ -12,4 +12,4 @@ PRIVATE="$ROOT/../Testfotos-privat"
 if [ -d "$PRIVATE" ]; then
   for f in "$PRIVATE"/*; do case "$f" in *.jpg|*.jpeg|*.JPG|*.JPEG|*.heic|*.HEIC|*.png) set -- "$@" "$f";; esac; done
 fi
-"$BIN" "$@" 2>&1 | grep -v "FBBA\|^\[MyTune\]"
+LAMA_MODEL="$ROOT/PhotoAutoEdit/AI/LaMa.mlpackage" "$BIN" "$@" 2>&1 | grep -v "FBBA\|^\[MyTune\]"

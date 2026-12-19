@@ -32,9 +32,23 @@ struct PhotoAutoEditApp: App {
                     await SelfTest.run()
                     exit(0)
                 }
+                Haptics.prepare()
                 let args = ProcessInfo.processInfo.arguments
                 if args.contains("-autosave-prepare") { await SelfTest.prepareKillTest() }
                 if args.contains("-autosave-check") { SelfTest.checkKillTest(); exit(0) }
+                #if DEBUG && targetEnvironment(simulator)
+                // `-demo-home` (simulator only): a sample tune, to look at the start page.
+                if args.contains("-demo-home"), store.profile == nil {
+                    var demo = EditRecipe.starter
+                    demo[.waist] = FeatureSetting(enabled: true, amount: -0.35)
+                    demo[.noseWidth] = FeatureSetting(enabled: true, amount: -0.2)
+                    demo[.blush] = FeatureSetting(enabled: true, amount: 0.4, option: 2)
+                    demo[.smoothSkin] = FeatureSetting(enabled: true, amount: 0.45)
+                    demo[.warmth] = FeatureSetting(enabled: true, amount: 0.15)
+                    store.userName = "Johanna"
+                    store.profile = demo
+                }
+                #endif
             }
         }
     }

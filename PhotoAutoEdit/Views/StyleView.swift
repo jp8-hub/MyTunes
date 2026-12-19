@@ -50,6 +50,26 @@ struct StyleView: View {
             } footer: {
                 Text("Edit 3 new test photos and MyTune learns your style again.")
             }
+            Section {
+                HStack(spacing: 14) {
+                    Image("AboutIcon")
+                        .resizable()
+                        .frame(width: 60, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 13.5, style: .continuous).strokeBorder(.black.opacity(0.08), lineWidth: 0.5))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("MyTune").font(.headline)
+                        Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Text("Everything stays on your iPhone.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+            } header: {
+                Text("About")
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.paper)

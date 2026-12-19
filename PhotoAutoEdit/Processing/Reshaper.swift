@@ -43,6 +43,7 @@ enum Reshaper {
             ops += arms(body, mask: mask, value: recipe.amount(.arms))
             ops += upperArms(body, mask: mask, value: recipe.amount(.upperArms))
             ops += hips(body, mask: mask, value: recipe.amount(.hips))
+            ops += legWidth(body, mask: mask, value: recipe.amount(.legWidth))
             // Hard limits: no move bigger than a small part of the body, no reach beyond it, and
             // nothing that starts away from the person (a wrong joint must not move the room).
             plan.ops += ops.compactMap { op -> WarpOp? in
@@ -392,6 +393,64 @@ enum Reshaper {
                     let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
                     ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.42 * weight,
                                      inside: half * 0.85, outside: half * 1.1, along: length * 0.26))
+                }
+            }
+        }
+        return ops
+    }
+
+    /// Slimmer (or fuller) thighs and calves: each side of each leg segment is pulled in along its
+    /// own direction, so it works standing, sitting, crossed and on legs cut off by the photo's edge.
+    private static func legWidth(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+        guard value != 0, let mask, let t = torso(body) else { return [] }
+        let v = CGFloat(value)
+        let j = body.joints
+        var segments: [(CGPoint, CGPoint, Bool)] = []   // from, to, thigh
+        for (h, k, a) in [(Joint.leftHip, Joint.leftKnee, Joint.leftAnkle), (.rightHip, .rightKnee, .rightAnkle)] {
+            let hip = j[h] ?? (j[k] != nil ? t.hip : nil)
+            switch (hip, j[k], j[a]) {
+            case let (hp?, kn?, an?): segments += [(hp, kn, true), (kn, an, false)]
+            case let (hp?, kn?, nil): segments.append((hp, kn, true))
+            case let (nil, kn?, an?): segments.append((kn, an, false))
+            case let (hp?, nil, nil) where j[h] != nil:
+                // The legs leave the photo before the knee: follow the thigh down the outline.
+                var end: CGPoint?
+                for f in stride(from: CGFloat(0.2), through: 0.8, by: 0.1) {
+                    let p = CGPoint(x: hp.x, y: hp.y - t.length * f)
+                    guard p.y > 0, mask.contains(p) else { break }
+                    end = p
+                }
+                if let end, hp.y - end.y > t.length * 0.25 { segments.append((hp, end, true)) }
+            default: break
+            }
+        }
+        var ops: [WarpOp] = []
+        for (p, q, thigh) in segments {
+            let length = hypot(q.x - p.x, q.y - p.y)
+            guard length > t.length * 0.15 else { continue }   // seen end-on
+            let along = CGVector(from: p, to: q).normalized
+            let across = CGVector(dx: along.dy, dy: -along.dx)
+            let typical = t.length * (thigh ? 0.16 : 0.1)
+            for s in (thigh ? [0.35, 0.62, 0.85] : [0.28, 0.5]) as [CGFloat] {   // feet and shoes stay put
+                let point = CGPoint(x: p.x + (q.x - p.x) * s, y: p.y + (q.y - p.y) * s)
+                guard mask.contains(point) else { continue }
+                let found: [CGFloat?] = [-1, 1].map { (sign: CGFloat) -> CGFloat? in
+                    let dir = CGVector(dx: across.dx * sign, dy: across.dy * sign)
+                    guard let edge = mask.edge(from: point, direction: dir, maxDistance: typical * 2.2) else { return nil }
+                    let half = hypot(edge.x - point.x, edge.y - point.y)
+                    return half > typical * 0.3 ? half : nil
+                }
+                let known = found.compactMap { $0 }
+                guard !known.isEmpty else { continue }   // both sides touch something: no clear leg here
+                let legHalf = min(known.max()!, typical * 1.6)
+                for (index, sign) in ([-1, 1] as [CGFloat]).enumerated() {
+                    // The side against the other leg (no outline) moves less.
+                    let half = found[index].map { min($0, typical * 1.6) } ?? legHalf
+                    let weight: CGFloat = found[index] == nil ? 0.5 : 1
+                    let outward = CGVector(dx: across.dx * sign, dy: across.dy * sign)
+                    let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
+                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (v > 0 ? 0.2 : 0.3) * weight,
+                                     inside: half * 0.8, outside: half * 1.0, along: length * (thigh ? 0.22 : 0.18)))
                 }
             }
         }

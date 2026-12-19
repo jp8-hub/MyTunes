@@ -39,7 +39,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     // Face: shape
     case faceSize, faceWidth, faceHeight, jawline, chin, doubleChin, forehead, eyeSize, noseWidth, noseLength, lips, neckWidth
     // Body
-    case shoulders, arms, upperArms, waist, hips, lengthenLegs
+    case shoulders, arms, upperArms, waist, hips, legWidth, lengthenLegs
     // Background / whole picture
     case exposure, warmth, contrast, saturation, blurBackground, straighten, removePeople
 
@@ -50,7 +50,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .blush, .mascara, .lipColour, .brows: return .makeup
         case .smoothSkin, .brightenEyes, .whitenTeeth, .eyeColour, .darkCircles, .blemishes, .faceSize, .faceWidth, .faceHeight, .jawline, .chin,
              .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips, .neckWidth: return .face
-        case .shoulders, .arms, .upperArms, .waist, .hips, .lengthenLegs: return .body
+        case .shoulders, .arms, .upperArms, .waist, .hips, .legWidth, .lengthenLegs: return .body
         default: return .background
         }
     }
@@ -84,6 +84,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .upperArms: return "Upper arms"
         case .waist: return "Waist"
         case .hips: return "Hips & butt"
+        case .legWidth: return "Slim legs"
         case .lengthenLegs: return "Longer legs"
         case .exposure: return "Brightness"
         case .warmth: return "Warmth"
@@ -104,7 +105,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .chin, .forehead, .noseLength, .faceHeight: return ("shorter", "longer")
         case .eyeSize: return ("smaller", "bigger")
         case .lips: return ("thinner", "fuller")
-        case .arms, .upperArms, .doubleChin: return ("slimmer", "fuller")
+        case .arms, .upperArms, .legWidth, .doubleChin: return ("slimmer", "fuller")
         case .hips: return ("smaller", "bigger")
         case .exposure: return ("darker", "brighter")
         case .warmth: return ("cooler", "warmer")
@@ -130,7 +131,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     var isShape: Bool {
         switch self {
         case .faceSize, .faceWidth, .faceHeight, .jawline, .chin, .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips,
-             .neckWidth, .shoulders, .arms, .upperArms, .waist, .hips, .lengthenLegs: return true
+             .neckWidth, .shoulders, .arms, .upperArms, .waist, .hips, .legWidth, .lengthenLegs: return true
         default: return false
         }
     }

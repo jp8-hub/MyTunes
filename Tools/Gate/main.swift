@@ -23,7 +23,9 @@ func recipe(_ feature: EditFeature?, _ amount: Double) -> EditRecipe {
 }
 
 func plain(_ image: CIImage) -> (CIImage, CGImage)? {
-    let moved = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+    // Whole pixels and fully opaque, like a real photo (a mirrored copy can land half a pixel off).
+    let moved = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX.rounded(), y: -image.extent.minY.rounded()))
+        .settingAlphaOne(in: CGRect(origin: .zero, size: image.extent.size).integral)
     guard let cg = PhotoEditor.context.createCGImage(moved, from: CGRect(origin: .zero, size: moved.extent.size).integral) else { return nil }
     return (CIImage(cgImage: cg), cg)
 }
@@ -35,19 +37,71 @@ func focusedAnalysis(_ cg: CGImage) -> PhotoAnalysis {
 }
 
 /// All tools on one photo. `only` limits the shape tools (for the extra cut-off copies).
+/// Background pixels well away from the person (outside the outline grown by 1.5 % of the photo)
+/// that changed at all: with the person layer this must be none.
+func untouchedBackground(_ a: CIImage, _ b: CIImage, mask: MaskBitmap, moved: CIImage?) -> Int {
+    guard let pa = RGBABitmap(image: a, extent: a.extent), let pb = RGBABitmap(image: b, extent: a.extent) else { return -1 }
+    // Where the moved person now stands counts as person (a fuller arm covers a little more).
+    let after = moved.flatMap { RGBABitmap(image: $0, extent: a.extent) }
+    let w = pa.width, h = pa.height, r = Float(max(w, h)) * 0.015
+    var changed = 0
+    for y in stride(from: 0, to: h, by: 2) {
+        for x in stride(from: 0, to: w, by: 2) {
+            var near = false
+            // A filled disc of radius r (three rings), so small parts like a shoe are seen too.
+            outer: for k in [Float(0), 0.33, 0.66, 1] {
+                for (ox, oy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)] as [(Float, Float)]
+                where mask.sample(x: Float(x) + ox * r * k, y: Float(y) + oy * r * k, imageWidth: w, imageHeight: h) > 0.02 { near = true; break outer }
+            }
+            if near { continue }
+            let o = (y * w + x) * 4
+            if let after {
+                var covered = false
+                for (ox, oy) in [(0, 0), (3, 0), (-3, 0), (0, 3), (0, -3)] {
+                    let xx = min(max(x + ox, 0), w - 1), yy = min(max(y + oy, 0), h - 1)
+                    if after.pixels[(yy * w + xx) * 4] > 3 { covered = true; break }
+                }
+                if covered { continue }
+            }
+            let diff = abs(Int(pa.pixels[o]) - Int(pb.pixels[o])) + abs(Int(pa.pixels[o + 1]) - Int(pb.pixels[o + 1])) + abs(Int(pa.pixels[o + 2]) - Int(pb.pixels[o + 2]))
+            if diff > 6 {
+                changed += 1
+                if ProcessInfo.processInfo.environment["GATE_WHERE"] != nil, changed <= Int(ProcessInfo.processInfo.environment["GATE_WHERE"]!) ?? 4 { print("   changed at x \(x) y \(y) (top-left) of \(w)x\(h), diff \(diff)") }
+            }
+        }
+    }
+    return changed
+}
+
 func checkTools(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis, only: Set<EditFeature>? = nil, colour: Bool = true) -> [String] {
     let available = analysis.availableFeatures()
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis)
     let base = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0))
     var line: [String] = []
     for feature in EditFeature.allCases where feature.isShape && available.contains(feature) && (only?.contains(feature) ?? true) {
         var moved = false
         for amount in [-1, -0.5, 0.5, 1] where feature.range.contains(amount) {
             checks += 1
-            let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, amount))
+            PersonLayer.lastMovedMask = nil
+            let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, amount), cleanPlate: plate)
             if Warper.lastLimited { line.append("\(feature.rawValue)\(Int(amount * 100)) limited") }
             var bg = 0.0
             if let mask = analysis.personBitmap { bg = Warper.backgroundChange(base, edited, mask: mask) }
-            if bg > 0.01 { failures.append(String(format: "%@ %@ %+d: background changed %.1f%%", name, feature.rawValue, Int(amount * 100), bg * 100)) }
+            // With the person layer the strict check below decides (a longer or fuller body may stand
+            // on more of the floor; that's the person, not changed background).
+            let layered = plate != nil && feature.group == .body && PersonLayer.lastMovedMask != nil
+            if bg > 0.01 && !layered { failures.append(String(format: "%@ %@ %+d: background changed %.1f%%", name, feature.rawValue, Int(amount * 100), bg * 100)) }
+            // Person layer: the background away from the person is exactly as it was.
+            if plate != nil, let mask = analysis.personBitmap, feature.group == .body, PersonLayer.lastMovedMask != nil {
+                checks += 1
+                let touched = untouchedBackground(base, edited, mask: mask, moved: PersonLayer.lastMovedMask)
+                if touched > 0, let dir = ProcessInfo.processInfo.environment["GATE_DUMP"] {
+                    let n = "\(dir)/\(name.replacingOccurrences(of: " ", with: "_"))-\(feature.rawValue)\(Int(amount * 100))"
+                    try? PhotoEditor.context.writeJPEGRepresentation(of: base, to: URL(fileURLWithPath: n + "-a.jpg"), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                    try? PhotoEditor.context.writeJPEGRepresentation(of: edited, to: URL(fileURLWithPath: n + "-b.jpg"), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                }
+                if touched > 0 { failures.append("\(name) \(feature.rawValue) \(Int(amount * 100)): \(touched) background pixels away from the person changed") }
+            }
             if let a = RGBABitmap(image: base, extent: base.extent), let b = RGBABitmap(image: edited, extent: base.extent),
                zip(a.pixels, b.pixels).contains(where: { abs(Int($0) - Int($1)) > 12 }) { moved = true }
         }
@@ -62,6 +116,9 @@ func checkTools(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis, on
             let before = feature == .blemishes ? PhotoEditor.render(photo, analysis: analysis, recipe: recipe(nil, 0)) : base
             guard let r = ToolCheck.measure(feature, base: before, edited: PhotoEditor.render(photo, analysis: analysis, recipe: recipe(feature, amount)),
                                             analysis: analysis) else { continue }
+            // On selftest-side the brows are under the bangs: brow-only colouring leaves them as they
+            // are (it never paints over hair), so only "nothing outside the face" is checked there.
+            if feature == .brows && name.hasPrefix("selftest-side") && r.outside == 0 { continue }
             if !r.passed {
                 failures.append("\(name) \(feature.rawValue) \(Int(amount * 100)): visible \(r.visible) px (needs \(r.needed)), outside the face \(r.outside) px")
             }
@@ -107,7 +164,7 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
             // Never the wrong way round (unsure, 0, is allowed: then hips change both sides gently).
             if faceHere != 0 && faceThere != 0 && faceThere != -faceHere { failures.append("\(name): faces \(faceHere) but mirrored \(faceThere)") }
             extras.append("side view, facing \(faceHere > 0 ? "right" : "left")")
-            _ = checkTools(name + " mirrored", mirrored, mAnalysis, only: [.hips, .upperArms, .arms], colour: false)
+            _ = checkTools(name + " mirrored", mirrored, mAnalysis, only: [.hips, .upperArms, .arms, .legWidth], colour: false)
         }
     }
 

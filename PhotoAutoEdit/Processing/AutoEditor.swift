@@ -22,7 +22,9 @@ enum AutoEditor {
         }
         let erased = PhotoEditor.erase(source, analysis: analysis,
                                        removePeople: recipe.isActive(.removePeople), strokes: [])
-        return Result(image: PhotoEditor.render(erased, analysis: analysis, recipe: recipe), recipe: recipe)
+        // The person as their own layer: only computed when there are shape edits for them.
+        let plate = Reshaper.plan(for: analysis, recipe: recipe).isEmpty ? nil : PersonLayer.cleanPlate(erased, analysis: analysis)
+        return Result(image: PhotoEditor.render(erased, analysis: analysis, recipe: recipe, cleanPlate: plate), recipe: recipe)
     }
 
     /// Writes the image as a JPEG file.

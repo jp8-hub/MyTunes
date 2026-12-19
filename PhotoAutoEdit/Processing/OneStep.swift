@@ -59,7 +59,14 @@ enum OneStep {
             if let target = tuned.lookTarget, tuned.isTuneOn(.background) {
                 tuned = LookMatcher.match(CIImage(cgImage: preview), recipe: tuned, target: target)
             }
-            let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned)
+            // The person as their own layer, the background filled behind them with the patch fill
+            // (the AI fill needs more memory than the Photos app gives an extension).
+            var plate: CIImage?
+            if !Reshaper.plan(for: analysis, recipe: tuned).isEmpty {
+                // (In the extension the AI model isn't there, so this is the patch fill.)
+                plate = PersonLayer.cleanPlate(CIImage(cgImage: preview), analysis: analysis)
+            }
+            let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
             guard let out = PhotoEditor.context.createCGImage(edited, from: full.extent, format: .RGBA8,
                                                               colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
             return Result(image: out, recipe: tuned, recognized: me != nil, hasPeople: hasPeople)

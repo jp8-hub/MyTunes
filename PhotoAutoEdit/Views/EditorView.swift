@@ -19,6 +19,40 @@ enum EditorTab: Hashable, Identifiable, CaseIterable {
 
 enum BrushTool { case erase, smooth }
 
+/// "Erasing…", "Smoothing…": a small capsule at the top right while something takes a moment.
+/// It waits 150 ms before showing (instant edits don't flicker) and never blocks a touch.
+struct WorkingBadge: View {
+    let label: String?
+    @State private var shown: String?
+    @State private var pulse = false
+
+    var body: some View {
+        Group {
+            if let shown {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small).tint(.white)
+                    Text(shown).font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.black.opacity(0.62)))
+                .overlay(Capsule().stroke(Theme.blush.opacity(pulse ? 0.9 : 0.3), lineWidth: 1.5))
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .topTrailing)))
+                .onAppear { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true } }
+                .onDisappear { pulse = false }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(shown)
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: shown)
+        .task(id: label) {
+            guard let label else { shown = nil; return }
+            if shown == nil { try? await Task.sleep(nanoseconds: 150_000_000) }
+            if !Task.isCancelled { shown = label }
+        }
+    }
+}
+
 struct EditorView: View {
     @ObservedObject var session: EditSession
     @State private var tab: EditorTab = .face
@@ -44,6 +78,8 @@ struct EditorView: View {
     @State private var zoomAtStart: CGFloat = 1
     @State private var pan: CGSize = .zero
     @State private var panAtStart: CGSize = .zero
+    /// The one tool shown under the strip (a feature's raw value, or "brush" / "erase"), per area.
+    @State private var chosenTool: [EditorTab: String] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,15 +101,14 @@ struct EditorView: View {
                     .pickerStyle(.segmented)
                     .tint(Theme.blush)
                     .padding(.horizontal)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 8)
 
-                    ScrollView {
-                        Group {
-                            if let group = tab.group { controls(for: group) } else { cropControls }
-                        }
-                        .padding(.horizontal)
+                    if let group = tab.group {
+                        compactControls(for: group)
+                    } else {
+                        ScrollView { cropControls.padding(.horizontal) }
+                            .frame(height: 170)
                     }
-                    .frame(height: 300)
                 }
                 .background(Theme.paper)
                 .transition(.move(edge: .bottom))
@@ -101,6 +136,7 @@ struct EditorView: View {
                         let chosen = session.selectedPerson == index
                         Button {
                             withAnimation(.snappy) { session.selectPerson(index) }
+                            Haptics.toggle()
                         } label: {
                             Image(uiImage: face)
                                 .resizable()
@@ -214,17 +250,10 @@ struct EditorView: View {
                 if isCropping {
                     cropOverlay(fitted: fitted)
                 }
-                if session.isAnalyzing || session.isErasing {
-                    HStack(spacing: 6) {
-                        ProgressView().tint(.white)
-                        if session.isErasing { Text("Erasing…").font(.caption.bold()).foregroundStyle(.white) }
-                    }
-                    .padding(8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                WorkingBadge(label: session.busyLabel)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding()
+                    .padding(12)
                     .allowsHitTesting(false)
-                }
                 if let tool = brushTool, !isCropping {
                     Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
                          : "Paint where the skin should be smoother · two fingers zoom")
@@ -519,6 +548,92 @@ struct EditorView: View {
     }
 
     // MARK: Controls
+
+    // MARK: Compact tools: one strip of tools, one tool open below it, so the photo gets the room.
+
+    private struct ToolChip: Identifiable { let id: String; let title: String; let changed: Bool }
+
+    private func chips(for group: EditGroup) -> [ToolChip] {
+        var list = group.features.filter { session.available.contains($0) }.map {
+            ToolChip(id: $0.rawValue, title: $0.title, changed: session.recipe.amount($0) != 0 && session.recipe[$0].enabled)
+        }
+        if group == .face { list.append(ToolChip(id: "brush", title: "Smooth brush", changed: !session.smoothStrokes.isEmpty)) }
+        if group == .background { list.append(ToolChip(id: "erase", title: "Erase brush", changed: !session.strokes.isEmpty)) }
+        return list
+    }
+
+    private func compactControls(for group: EditGroup) -> some View {
+        let list = chips(for: group)
+        let current = chosenTool[tab].flatMap { id in list.first { $0.id == id } } ?? list.first
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Toggle(isOn: Binding(get: { session.recipe.isTuneOn(group) },
+                                     set: { on in var r = session.recipe; r.setTune(group, on: on); session.recipe = r; Haptics.toggle() })) {
+                    Text("MyTune \(group.title.lowercased())").font(.subheadline.weight(.semibold))
+                }
+                .tint(Theme.blush)
+            }
+            .padding(.horizontal)
+
+            if session.isAnalyzing {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Looking at your photo…").foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+                .frame(height: 96, alignment: .top)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(list) { chip in
+                                let selected = chip.id == current?.id
+                                Button {
+                                    withAnimation(.snappy) { chosenTool[tab] = chip.id }
+                                    Haptics.tick()
+                                    if chip.id == "brush" { brushTool = .smooth } else if chip.id == "erase" { brushTool = .erase }
+                                    else if brushTool != nil { brushTool = nil; pendingErase = [] }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(chip.title)
+                                        if chip.changed { Circle().fill(selected ? Color.white : Theme.blush).frame(width: 6, height: 6) }
+                                    }
+                                    .font(.footnote.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .foregroundStyle(selected ? Color.white : Theme.ink)
+                                    .background(selected ? Theme.blush : Color(.secondarySystemBackground), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .id(chip.id)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                    .onAppear { if let id = current?.id { proxy.scrollTo(id, anchor: .center) } }
+                }
+
+                Group {
+                    if let current {
+                        if current.id == "brush" {
+                            smoothBrushControls
+                        } else if current.id == "erase" {
+                            VStack(alignment: .leading, spacing: 8) { eraseControls; suggestionArea }
+                        } else if let feature = EditFeature(rawValue: current.id) {
+                            featureRow(feature)
+                        }
+                    } else {
+                        Text(unavailableNote(for: group)).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal)
+                .frame(minHeight: 96, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.bottom, 14)
+    }
 
     @ViewBuilder
     private func controls(for group: EditGroup) -> some View {

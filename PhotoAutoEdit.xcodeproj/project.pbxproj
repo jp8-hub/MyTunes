@@ -6,11 +6,6 @@
 	objectVersion = 77;
 	objects = {
 
-/* Begin PBXFileReference section */
-		AE0000000000000000000001 /* PhotoAutoEdit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhotoAutoEdit.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		AE00000000000000000000B1 /* MyTuneEdit.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTuneEdit.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-/* End PBXFileReference section */
-
 /* Begin PBXBuildFile section */
 		AE00000000000000000000B2 /* MyTuneEdit.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AE00000000000000000000B1 /* MyTuneEdit.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -39,6 +34,11 @@
 		};
 /* End PBXCopyFilesBuildPhase section */
 
+/* Begin PBXFileReference section */
+		AE0000000000000000000001 /* PhotoAutoEdit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhotoAutoEdit.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AE00000000000000000000B1 /* MyTuneEdit.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTuneEdit.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
 		AE00000000000000000000B6 /* Exceptions for "PhotoAutoEdit" folder in "MyTuneEdit" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -51,7 +51,6 @@
 				Models/MyTuneSummary.swift,
 				Models/ProfileStore.swift,
 				PhotoAutoEditApp.swift,
-				SelfTest/SelfTest.swift,
 				"SelfTest/selftest-beach.jpg",
 				"SelfTest/selftest-group-iphone.heic",
 				"SelfTest/selftest-group.jpg",
@@ -63,6 +62,7 @@
 				"SelfTest/selftest-sit-floor.jpg",
 				"SelfTest/selftest-sit-floor2.jpg",
 				"SelfTest/selftest-sit-perch.jpg",
+				SelfTest/SelfTest.swift,
 				Theme.swift,
 				Views/BatchView.swift,
 				Views/EditorView.swift,

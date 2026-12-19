@@ -50,7 +50,22 @@ final class ProfileStore: ObservableObject {
     }
 
     /// The learned preferences, or nil until the 3-photo setup is done.
-    @Published var profile: EditRecipe? { didSet { save() } }
+    @Published var profile: EditRecipe? {
+        didSet {
+            if profile != oldValue, profile != nil {
+                // The setup learns from 3 photos; every "Remember" after that adds one.
+                tunePhotoCount = oldValue == nil ? 3 : tunePhotoCount + 1
+                tuneUpdated = Date()
+            }
+            save()
+        }
+    }
+
+    /// How many photos the tune was learned from, and when it last changed (for the start page).
+    @Published private(set) var tunePhotoCount: Int { didSet { SharedStore.defaults.set(tunePhotoCount, forKey: Self.countKey) } }
+    @Published private(set) var tuneUpdated: Date? { didSet { SharedStore.defaults.set(tuneUpdated, forKey: Self.updatedKey) } }
+    private static let countKey = "tunePhotoCount.v1"
+    private static let updatedKey = "tuneUpdated.v1"
 
     /// Which groups (Face, Body, Background) are applied automatically to new photos.
     @Published var autoApply: [String: Bool] { didSet { save() } }
@@ -70,6 +85,8 @@ final class ProfileStore: ObservableObject {
     init() {
         let defaults = SharedStore.defaults
         userName = defaults.string(forKey: Self.nameKey) ?? ""
+        tunePhotoCount = max(3, defaults.integer(forKey: Self.countKey))
+        tuneUpdated = defaults.object(forKey: Self.updatedKey) as? Date
         if let data = defaults.data(forKey: Self.profileKey),
            let decoded = try? JSONDecoder().decode(EditRecipe.self, from: data) {
             profile = decoded
@@ -130,6 +147,7 @@ final class ProfileStore: ObservableObject {
     /// The 3 new photos are done: the new tune replaces the old one.
     func finishRedo(with newProfile: EditRecipe) {
         profile = newProfile
+        tunePhotoCount = 3
         SharedStore.defaults.removeObject(forKey: Self.redoKey)
         isRedoingSetup = false
     }

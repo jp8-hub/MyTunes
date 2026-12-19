@@ -91,6 +91,11 @@ struct BatchView: View {
             }
             .padding()
         }
+        .overlay(alignment: .topTrailing) {
+            WorkingBadge(label: phase == .scanning ? "Looking…" : phase == .editing ? "Applying…" : isSaving ? "Saving…" : nil)
+                .padding(12)
+                .allowsHitTesting(false)
+        }
         .background(Theme.paper)
         .navigationTitle("Several photos")
         .navigationBarTitleDisplayMode(.inline)
@@ -484,6 +489,7 @@ struct BatchView: View {
             progress = index + 1
         }
         phase = .done
+        Haptics.done()
     }
 
     private func openFineTune(_ photo: Photo) {

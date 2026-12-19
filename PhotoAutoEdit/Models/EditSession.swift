@@ -28,6 +28,7 @@ final class EditSession: ObservableObject, Identifiable {
         let focused = fullAnalysis.focused(on: index)
         analysis = focused
         draft = nil
+        makeCleanPlate()
         scheduleErase()
         autosaveNow()
         // Which tools fit this person takes a moment: never on the main thread, and a later pick wins.
@@ -55,6 +56,27 @@ final class EditSession: ObservableObject, Identifiable {
     /// The preview with people and brushed areas erased. Erasing is slow, so it is
     /// only redone when the erase choices change, not on every slider move.
     private var erasedSource: CIImage?
+    /// The photo with the edited person removed (see PersonLayer): what a slimmer body uncovers.
+    private var cleanPlate: CIImage?
+    private var plateGeneration = 0
+
+    /// Works out the clean plate for the person being edited, once, in the background.
+    private func makeCleanPlate() {
+        guard let analysis else { return }
+        plateGeneration += 1
+        let wanted = plateGeneration
+        let source = previewSource
+        cleanPlate = nil
+        Task {
+            let plate = await Task.detached(priority: .utility) {
+                autoreleasepool { PersonLayer.cleanPlate(source, analysis: analysis) }
+            }.value
+            guard wanted == self.plateGeneration else { return }
+            self.cleanPlate = plate
+            Diag.log("Clean plate ready: \(plate != nil)")
+            self.scheduleRender()
+        }
+    }
 
     @Published var recipe: EditRecipe {
         didSet {
@@ -90,6 +112,16 @@ final class EditSession: ObservableObject, Identifiable {
     @Published private(set) var isAnalyzing = true
     @Published private(set) var isRendering = false
     @Published private(set) var isErasing = false
+    /// What the app is doing right now, for the "working" badge (nil = nothing to wait for).
+    var busyLabel: String? {
+        if isAnalyzing { return "Looking at your photo…" }
+        if isErasing { return "Erasing…" }
+        if isRendering { return workLabel }
+        return nil
+    }
+    @Published private var workLabel = "Applying…"
+    /// A brush or erase result the user is waiting for: a tap when it shows.
+    private var tapWhenDone = false
     /// The edits this photo can use (for example no face edits when there is no face).
     @Published private(set) var available: Set<EditFeature> = []
 
@@ -174,6 +206,7 @@ final class EditSession: ObservableObject, Identifiable {
             self.historyIndex = 0
             self.updateUndoState()
             self.isAnalyzing = false
+            self.makeCleanPlate()
             self.scheduleErase()
             self.autosaveNow()
         }
@@ -268,6 +301,7 @@ final class EditSession: ObservableObject, Identifiable {
     func undo() {
         commitHistory()
         guard historyIndex > 0 else { return }
+        Haptics.toggle()
         historyIndex -= 1
         restore(history[historyIndex])
     }
@@ -275,6 +309,7 @@ final class EditSession: ObservableObject, Identifiable {
     func redo() {
         commitHistory()
         guard historyIndex < history.count - 1 else { return }
+        Haptics.toggle()
         historyIndex += 1
         restore(history[historyIndex])
     }
@@ -364,6 +399,7 @@ final class EditSession: ObservableObject, Identifiable {
         let painted = new.filter { !$0.points.isEmpty }
         guard painted.contains(where: { !$0.isEraser }) else { return }
         strokes += painted
+        tapWhenDone = true
         scheduleErase()
     }
 
@@ -371,6 +407,8 @@ final class EditSession: ObservableObject, Identifiable {
 
     func addSmoothStroke(_ stroke: BrushStroke) {
         guard !stroke.points.isEmpty else { return }
+        workLabel = "Smoothing…"
+        tapWhenDone = true
         smoothStrokes.append(stroke)
     }
 
@@ -480,6 +518,7 @@ final class EditSession: ObservableObject, Identifiable {
             self.erasedSource = erased
             self.draft = nil
             self.isErasing = false
+            if self.tapWhenDone { self.tapWhenDone = false; Haptics.done() }
             self.scheduleRender()
         }
     }
@@ -553,11 +592,11 @@ final class EditSession: ObservableObject, Identifiable {
         if isDrafting { draftPending = true; return }
         isDrafting = true
         isRendering = true
-        let recipe = recipe, wanted = generation, smooth = smoothStrokes
+        let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate
         Task {
             let image = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth))
+                    PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth, cleanPlate: plate))
                 }
             }.value
             // Never cover a sharp picture of the same or a newer state with a draft.
@@ -576,10 +615,10 @@ final class EditSession: ObservableObject, Identifiable {
 
     private func renderSharp(generation wanted: Int) async {
         guard let analysis else { return }
-        let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes
+        let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes, plate = cleanPlate
         let (image, limited) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool) in
             autoreleasepool {
-                let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth))
+                let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth, cleanPlate: plate))
                 return (image, Warper.lastLimited)
             }
         }.value
@@ -588,7 +627,11 @@ final class EditSession: ObservableObject, Identifiable {
         preview = image
         shownGeneration = wanted
         shownIsSharp = true
-        if wanted == generation { isRendering = false }
+        if wanted == generation {
+            isRendering = false
+            workLabel = "Applying…"
+            if tapWhenDone && !isErasing { tapWhenDone = false; Haptics.done() }
+        }
     }
 
     /// Renders the edits at full resolution, exactly as the preview shows them: the same people,
@@ -603,7 +646,7 @@ final class EditSession: ObservableObject, Identifiable {
     func renderFullSizeImage() async -> CGImage? {
         let recipe = recipe, crop = crop, smooth = smoothStrokes
         guard let analysis, let source = CIImage(image: original) else { return nil }
-        let preview = previewSource, erased = erasedSource
+        let preview = previewSource, erased = erasedSource, plate = cleanPlate
         return await Task.detached(priority: .userInitiated) { () -> CGImage? in
             autoreleasepool {
                 guard let cg = PhotoEditor.context.createCGImage(source, from: source.extent) else { return nil }
@@ -612,7 +655,7 @@ final class EditSession: ObservableObject, Identifiable {
                 let full = analysis.scaled(by: factor)
                 var photo = base
                 if let erased { photo = PhotoEditor.upscaledErase(original: base, preview: preview, erased: erased) }
-                let edited = PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth)
+                let edited = PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth, cleanPlate: plate)
                 let out = crop.apply(to: edited)
                 return PhotoEditor.context.createCGImage(out, from: out.extent, format: .RGBA8,
                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
