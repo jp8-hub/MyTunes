@@ -45,7 +45,7 @@ struct FeatureRow: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             }
-            if feature == .lipColour && setting.amount > 0 {
+            if !feature.shades.isEmpty && setting.amount > 0 {
                 shadePicker
             }
         }
@@ -69,20 +69,25 @@ struct FeatureRow: View {
     private static let haptic = UIImpactFeedbackGenerator(style: .light)
 
     private var shadePicker: some View {
-        HStack(spacing: 12) {
-            ForEach(LipShade.allCases) { shade in
-                let selected = (setting.option ?? LipShade.rose.rawValue) == shade.rawValue
+        let picked = feature.shade(setting.option).id
+        return HStack(spacing: 12) {
+            ForEach(feature.shades) { shade in
                 Button {
-                    setting.option = shade.rawValue
+                    setting.option = shade.id
                 } label: {
                     Circle()
                         .fill(Color(red: shade.rgb.red, green: shade.rgb.green, blue: shade.rgb.blue))
                         .frame(width: 28, height: 28)
-                        .overlay(Circle().stroke(Color.primary, lineWidth: selected ? 2 : 0).padding(-3))
+                        .overlay(Circle().stroke(Color.primary, lineWidth: picked == shade.id ? 2 : 0).padding(-3))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(shade.name)
+                .accessibilityAddTraits(picked == shade.id ? .isSelected : [])
             }
+            Spacer(minLength: 0)
+            Text(feature.shade(setting.option).name)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
     }

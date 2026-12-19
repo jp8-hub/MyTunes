@@ -9,6 +9,9 @@ struct HomeView: View {
     @State private var batch: BatchJob?
     @State private var session: EditSession?
     @State private var isLoading = false
+    /// A photo that was open when the app stopped (crash or force-quit), offered again.
+    @State private var recovered: (image: UIImage, state: Autosave.State)?
+    @State private var askToRecover = false
 
     /// Several photos to edit at once.
     struct BatchJob: Hashable {
@@ -93,6 +96,30 @@ struct HomeView: View {
                 BatchView(items: job.items, recipe: store.recipeForNewPhoto())
             }
         }
+        .task {
+            // The app stopped while a photo was open: offer to carry on with it.
+            guard session == nil, recovered == nil, let found = Autosave.load() else { return }
+            recovered = found
+            askToRecover = true
+        }
+        .alert("Continue your last photo?", isPresented: $askToRecover) {
+            Button("Continue") {
+                guard let found = recovered else { return }
+                let restored = EditSession(image: found.image, recipe: found.state.recipe,
+                                           isAutoEdit: found.state.isAutoEdit, restoring: found.state)
+                restored.habits = store.habits
+                restored.startAutosave()
+                session = restored
+                recovered = nil
+            }
+            Button("Discard", role: .destructive) { Autosave.clear(); recovered = nil }
+        } message: {
+            Text("The app closed while you were editing. Your photo and all your changes are still here.")
+        }
+        .onChange(of: session) { old, new in
+            // Back from the editor on purpose: nothing to bring back later.
+            if new == nil { old?.stopAutosave() }
+        }
         .onChange(of: batchItems) { _, items in
             guard !items.isEmpty else { return }
             batch = BatchJob(items: items)
@@ -105,6 +132,7 @@ struct HomeView: View {
             Task {
                 session = await EditSession.load(from: item, recipe: recipe, isAutoEdit: true)
                 session?.habits = store.habits
+                session?.startAutosave()
                 isLoading = false
                 pickerItem = nil
             }

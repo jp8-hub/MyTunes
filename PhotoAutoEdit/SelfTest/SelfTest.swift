@@ -50,7 +50,8 @@ enum SelfTest {
         let mine = store.recipeForNewPhoto()
         let active = EditFeature.allCases.filter { mine.isActive($0) }.map { "\($0.rawValue) \(mine[$0].displayValueText)" }
         log("User profile: \(store.profile == nil ? "none" : "set"), groups on: \(EditGroup.allCases.map { "\($0.rawValue)=\(mine.isGroupEnabled($0))" }.joined(separator: " ")), autoApply \(store.autoApply), active: \(active.joined(separator: ", "))")
-        for name in photos {
+        let only = ProcessInfo.processInfo.arguments.contains("-only-new")
+        for name in photos where !only {
             // Loaded exactly like a photo from the picker: the file's bytes, then UIImage(data:).
             guard let url = Bundle.main.url(forResource: name, withExtension: nil),
                   let data = try? Data(contentsOf: url), let image = UIImage(data: data) else {
@@ -60,9 +61,14 @@ enum SelfTest {
             await testSession(name, image: image)
             if name.hasSuffix("heic") { await testUserFlow(name, image: image, recipe: mine) }
         }
-        testLearning()
-        await testBatch()
-        for (i, url) in privatePhotos.enumerated() {
+        if !only { testLearning(); await testBatch() }
+        await testAutosave()
+        for name in ["selftest-group.jpg", "selftest-side-iphone.heic"] {
+            if let url = Bundle.main.url(forResource: name, withExtension: nil), let image = UIImage(contentsOfFile: url.path) {
+                await testStress(name, image: image)
+            }
+        }
+        for (i, url) in privatePhotos.enumerated() where !only {
             guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { continue }
             let name = "private-\(i + 1)"
             log("[\(name)] is \(url.lastPathComponent)")
@@ -76,6 +82,133 @@ enum SelfTest {
     }
 
     private static func log(_ s: String) { Diag.log(s) }
+
+    // MARK: Fast tapping
+
+    /// Memory the app uses right now, in MB (what iOS counts against the app's limit).
+    nonisolated static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_000_000 : -1
+    }
+
+    /// Hundreds of quick changes with no waiting, like a user tapping and dragging as fast as they can:
+    /// sliders, undo/redo, erase strokes and their undo, the smoothing brush, switching person, erase people.
+    private static func testStress(_ name: String, image: UIImage) async {
+        let session = EditSession(image: image.resized(maxSide: 4096), recipe: .starter)
+        var peak = footprintMB(), lowestFree = Double(os_proc_available_memory()) / 1_000_000
+        let sampler = Task.detached {
+            var high = 0.0, low = Double.greatestFiniteMagnitude
+            while !Task.isCancelled {
+                high = max(high, SelfTest.footprintMB())
+                low = min(low, Double(os_proc_available_memory()) / 1_000_000)
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return (high, low)
+        }
+        let t0 = Date()
+        // Starts tapping while the photo is still being analysed, too.
+        let sliders = EditFeature.allCases.filter { $0.isSliderOnly }
+        var rng = SystemRandomNumberGenerator()
+        let steps = 600
+        for i in 0..<steps {
+            switch i % 23 {
+            case 3: session.undo()
+            case 5: session.redo()
+            case 7: session.addStrokes([BrushStroke(points: [CGPoint(x: .random(in: 0.1...0.8), y: .random(in: 0.1...0.8)),
+                                                            CGPoint(x: .random(in: 0.1...0.8), y: .random(in: 0.1...0.8))], width: 0.03)])
+            case 9: session.undoStroke()
+            case 11: session.addSmoothStroke(BrushStroke(points: [CGPoint(x: 0.4, y: 0.6), CGPoint(x: 0.5, y: 0.62)], width: 0.04))
+            case 13: session.undoSmoothStroke()
+            case 15: if !session.peopleThumbnails.isEmpty { session.selectPerson(Int.random(in: 0..<session.peopleThumbnails.count, using: &rng)) }
+            case 17: session.recipe[.removePeople] = FeatureSetting(enabled: !session.recipe[.removePeople].enabled, amount: 1)
+            case 19: session.crop.rect = i % 2 == 0 ? CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8) : CGRect(x: 0, y: 0, width: 1, height: 1)
+            default:
+                let f = sliders.randomElement(using: &rng)!
+                session.recipe[f] = FeatureSetting(enabled: true, amount: Double.random(in: f.range, using: &rng), option: f.defaultSetting.option)
+            }
+            // A finger is fast, but not faster than the screen: one change every 1–16 ms.
+            if i % 3 == 0 { try? await Task.sleep(nanoseconds: UInt64.random(in: 1_000_000...16_000_000, using: &rng)) } else { await Task.yield() }
+        }
+        let tapped = -t0.timeIntervalSinceNow
+        let settled = await wait(timeout: 180) { !session.isAnalyzing && !session.isRendering && !session.isErasing }
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        sampler.cancel()
+        let sampled = await sampler.value
+        peak = max(peak, sampled.0); lowestFree = min(lowestFree, sampled.1)
+        // The picture shown at the end must be the picture of the final edits.
+        var matches = false
+        if let shown = session.preview.flatMap({ CIImage(image: $0) }) {
+            let final = PhotoEditor.render(session.debugSource, analysis: session.debugAnalysis ?? PhotoAnalysis.analyze(CIContext().createCGImage(session.debugSource, from: session.debugSource.extent)!),
+                                           recipe: session.recipe, smoothStrokes: session.smoothStrokes)
+            let d = diff(final, shown)
+            matches = Double(d.changed) < Double(final.extent.width * final.extent.height) * 0.002
+            log("stress \(name): final preview differs in \(d.changed) px")
+        }
+        record("\(name) fast tapping", settled && matches && lowestFree > 150,
+               String(format: "%d changes in %.1f s, settled=%@, final picture matches=%@, memory peak %.0f MB, lowest free %.0f MB",
+                      steps, tapped, settled ? "yes" : "NO", matches ? "yes" : "NO", peak, lowestFree))
+    }
+
+    // MARK: Autosave
+
+    private static func testAutosave() async {
+        guard let url = Bundle.main.url(forResource: "selftest-portrait.jpg", withExtension: nil),
+              let image = UIImage(contentsOfFile: url.path) else { return }
+        Autosave.clear(); Autosave.flush()
+        let session = EditSession(image: image.resized(maxSide: 4096), recipe: .starter, isAutoEdit: true)
+        _ = await wait(timeout: 30) { !session.isAnalyzing }
+        session.startAutosave()
+        session.recipe[.noseWidth] = FeatureSetting(enabled: true, amount: -0.4)
+        session.recipe[.exposure] = FeatureSetting(enabled: true, amount: 0.25)
+        session.addStrokes([BrushStroke(points: [CGPoint(x: 0.2, y: 0.2), CGPoint(x: 0.3, y: 0.25)], width: 0.04)])
+        session.addSmoothStroke(BrushStroke(points: [CGPoint(x: 0.5, y: 0.6)], width: 0.05, strength: 0.7))
+        session.crop.rect = CGRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        Autosave.flush()
+        guard let found = Autosave.load() else { record("autosave", false, "nothing on disk after edits"); return }
+        let restored = EditSession(image: found.image, recipe: found.state.recipe, isAutoEdit: true, restoring: found.state)
+        _ = await wait(timeout: 60) { !restored.isAnalyzing && !restored.isRendering && !restored.isErasing }
+        let same = restored.recipe == session.recipe && restored.strokes == session.strokes
+            && restored.smoothStrokes == session.smoothStrokes && restored.crop == session.crop
+        record("autosave restores the photo", same,
+               "nose \(restored.recipe[.noseWidth].displayValueText), brightness \(restored.recipe[.exposure].displayValueText), strokes \(restored.strokes.count), smooth \(restored.smoothStrokes.count), crop \(restored.crop == session.crop)")
+        session.stopAutosave(); Autosave.flush()
+        record("autosave cleared when closed", !Autosave.exists, "nothing left after closing the photo on purpose")
+    }
+
+    /// Kill test, step 1 (`-autosave-prepare`): opens a photo, edits it, and waits to be killed.
+    static func prepareKillTest() async {
+        Diag.echo = true
+        guard let url = Bundle.main.url(forResource: "selftest-portrait.jpg", withExtension: nil),
+              let image = UIImage(contentsOfFile: url.path) else { return }
+        let session = EditSession(image: image.resized(maxSide: 4096), recipe: .starter, isAutoEdit: true)
+        _ = await wait(timeout: 30) { !session.isAnalyzing }
+        session.startAutosave()
+        session.recipe[.waist] = FeatureSetting(enabled: true, amount: -0.55)
+        session.addStrokes([BrushStroke(points: [CGPoint(x: 0.2, y: 0.2), CGPoint(x: 0.3, y: 0.25)], width: 0.04)])
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        Autosave.flush()
+        log("KILLTEST READY: waist -55, 1 erase stroke, autosaved")
+        keep = session
+        while true { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+    }
+    private static var keep: EditSession?
+
+    /// Kill test, step 2 (`-autosave-check`): after the app was killed, is the photo still there?
+    static func checkKillTest() {
+        Diag.echo = true
+        if let found = Autosave.load() {
+            let ok = abs(found.state.recipe[.waist].amount + 0.55) < 0.001 && found.state.strokes.count == 1
+            log("KILLTEST \(ok ? "PASS" : "FAIL"): found photo \(Int(found.image.size.width))x\(Int(found.image.size.height)), waist \(found.state.recipe[.waist].displayValueText), strokes \(found.state.strokes.count)")
+            Autosave.clear(); Autosave.flush()
+        } else {
+            log("KILLTEST FAIL: no saved photo after the kill")
+        }
+    }
 
     private static func record(_ name: String, _ passed: Bool, _ detail: String) {
         results.append(Result(name: name, passed: passed, detail: detail))
@@ -164,6 +297,23 @@ enum SelfTest {
                     rec("\(feature.rawValue) keeps background", worstBackground < 1.0,
                         String(format: "at most %.2f%% of the background changed (limit 1%%)", worstBackground))
                 }
+            }
+
+            // Face colour and make-up: visible on the face at 50 and 100, nothing outside it.
+            for feature in ToolCheck.faceColourTools where available.contains(feature) {
+                var parts: [String] = []
+                var ok = true
+                for amount in [0.5, 1.0] {
+                    // Blemishes: on the photo with a few spots added, so there is something to remove.
+                    let photo = feature == .blemishes ? ToolCheck.withSpots(source, analysis: analysis) : source
+                    let before = feature == .blemishes ? PhotoEditor.render(photo, analysis: analysis, recipe: SelfTest.recipe(nil, 0)) : base
+                    let edited = PhotoEditor.render(photo, analysis: analysis, recipe: SelfTest.recipe(feature, amount))
+                    guard let r = ToolCheck.measure(feature, base: before, edited: edited, analysis: analysis) else { continue }
+                    ok = ok && r.passed
+                    parts.append("\(Int(amount * 100)): visible \(r.visible) px (needs \(r.needed)), outside \(r.outside)")
+                    if amount == 1, let face = analysis.faces.first { SelfTest.save(name, feature.rawValue, [before, edited], focus: face.bounds) }
+                }
+                rec("\(feature.rawValue) visible on the face", ok, parts.joined(separator: " | "))
             }
 
             // Erase: a brush stroke over the middle of the photo, then other people.

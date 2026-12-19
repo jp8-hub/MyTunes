@@ -2,13 +2,14 @@ import Foundation
 
 /// The three big areas of a photo the user can switch on or off.
 enum EditGroup: String, CaseIterable, Codable, Identifiable {
-    case face, body, background
+    case face, makeup, body, background
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .face: return "Face"
+        case .makeup: return "Make-up"
         case .body: return "Body"
         case .background: return "Background"
         }
@@ -17,6 +18,7 @@ enum EditGroup: String, CaseIterable, Codable, Identifiable {
     var systemImage: String {
         switch self {
         case .face: return "face.smiling"
+        case .makeup: return "paintbrush.pointed"
         case .body: return "figure.stand"
         case .background: return "photo"
         }
@@ -31,7 +33,9 @@ enum EditGroup: String, CaseIterable, Codable, Identifiable {
 /// thinner or shorter.
 enum EditFeature: String, CaseIterable, Codable, Identifiable {
     // Face: retouch
-    case smoothSkin, brightenEyes, whitenTeeth, lipColour
+    case smoothSkin, brightenEyes, whitenTeeth, eyeColour, darkCircles, blemishes
+    // Make-up ("lipColour" keeps its old name so saved tunes still find it; it is shown as Lipstick)
+    case blush, mascara, lipColour, brows
     // Face: shape
     case faceSize, faceWidth, faceHeight, jawline, chin, doubleChin, forehead, eyeSize, noseWidth, noseLength, lips, neckWidth
     // Body
@@ -43,7 +47,8 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
 
     var group: EditGroup {
         switch self {
-        case .smoothSkin, .brightenEyes, .whitenTeeth, .lipColour, .faceSize, .faceWidth, .faceHeight, .jawline, .chin,
+        case .blush, .mascara, .lipColour, .brows: return .makeup
+        case .smoothSkin, .brightenEyes, .whitenTeeth, .eyeColour, .darkCircles, .blemishes, .faceSize, .faceWidth, .faceHeight, .jawline, .chin,
              .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips, .neckWidth: return .face
         case .shoulders, .arms, .waist, .hips, .lengthenLegs: return .body
         default: return .background
@@ -55,7 +60,13 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .smoothSkin: return "Smooth skin"
         case .brightenEyes: return "Brighten eyes"
         case .whitenTeeth: return "Whiten teeth"
-        case .lipColour: return "Lip colour"
+        case .eyeColour: return "Eye colour"
+        case .darkCircles: return "Dark circles"
+        case .blemishes: return "Blemishes"
+        case .blush: return "Blush"
+        case .mascara: return "Mascara"
+        case .lipColour: return "Lipstick"
+        case .brows: return "Brows"
         case .faceSize: return "Face size"
         case .faceWidth: return "Face width"
         case .faceHeight: return "Face height"
@@ -128,7 +139,8 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .smoothSkin: return .init(enabled: true, amount: 0.4)
         case .brightenEyes: return .init(enabled: true, amount: 0.3)
         case .whitenTeeth: return .init(enabled: true, amount: 0.3)
-        case .lipColour: return .init(enabled: true, amount: 0, option: LipShade.rose.rawValue)
+        case .lipColour, .blush, .mascara, .brows, .eyeColour:
+            return .init(enabled: true, amount: 0, option: shades.isEmpty ? nil : defaultShade)
         case .straighten, .removePeople: return .init(enabled: false, amount: 1)
         default: return .init(enabled: true, amount: 0)
         }
@@ -142,33 +154,52 @@ struct FeatureSetting: Codable, Equatable {
     var option: Int? = nil
 }
 
-/// Lip colours to pick from.
-enum LipShade: Int, CaseIterable, Identifiable {
-    case nude, rose, pink, coral, red, berry
+/// A colour to pick for make-up and eye colour.
+struct Shade: Identifiable {
+    let id: Int
+    let name: String
+    /// Red, green, blue from 0 to 1.
+    let rgb: (red: Double, green: Double, blue: Double)
+}
 
-    var id: Int { rawValue }
-
-    var name: String {
+extension EditFeature {
+    /// The colours this edit offers (empty for edits without a colour).
+    var shades: [Shade] {
+        func list(_ items: [(String, Double, Double, Double)]) -> [Shade] {
+            items.enumerated().map { Shade(id: $0.offset, name: $0.element.0, rgb: ($0.element.1, $0.element.2, $0.element.3)) }
+        }
         switch self {
-        case .nude: return "Nude"
-        case .rose: return "Rose"
-        case .pink: return "Pink"
-        case .coral: return "Coral"
-        case .red: return "Red"
-        case .berry: return "Berry"
+        case .lipColour:
+            // Same order as before, so saved choices keep their colour.
+            return list([("Nude", 0.80, 0.55, 0.48), ("Rose", 0.82, 0.45, 0.50), ("Pink", 0.93, 0.42, 0.62),
+                         ("Coral", 0.95, 0.45, 0.38), ("Red", 0.78, 0.10, 0.16), ("Berry", 0.55, 0.12, 0.30)])
+        case .blush:
+            return list([("Peach", 0.98, 0.62, 0.50), ("Pink", 0.96, 0.52, 0.62), ("Rose", 0.86, 0.46, 0.50),
+                         ("Coral", 0.98, 0.50, 0.40), ("Berry", 0.72, 0.30, 0.40)])
+        case .mascara:
+            return list([("Black", 0.04, 0.035, 0.035), ("Brown", 0.22, 0.13, 0.08)])
+        case .brows:
+            return list([("Blonde", 0.62, 0.48, 0.32), ("Light brown", 0.45, 0.31, 0.21), ("Brown", 0.30, 0.20, 0.14),
+                         ("Dark brown", 0.19, 0.13, 0.10), ("Black", 0.08, 0.075, 0.075)])
+        case .eyeColour:
+            return list([("Blue", 0.25, 0.52, 0.85), ("Green", 0.30, 0.60, 0.38), ("Hazel", 0.58, 0.45, 0.22),
+                         ("Brown", 0.45, 0.27, 0.13), ("Grey", 0.55, 0.60, 0.66)])
+        default: return []
         }
     }
 
-    /// Red, green, blue from 0 to 1.
-    var rgb: (red: Double, green: Double, blue: Double) {
+    var defaultShade: Int {
         switch self {
-        case .nude: return (0.80, 0.55, 0.48)
-        case .rose: return (0.82, 0.45, 0.50)
-        case .pink: return (0.93, 0.42, 0.62)
-        case .coral: return (0.95, 0.45, 0.38)
-        case .red: return (0.78, 0.10, 0.16)
-        case .berry: return (0.55, 0.12, 0.30)
+        case .lipColour: return 1
+        case .brows: return 2
+        default: return 0
         }
+    }
+
+    /// The picked colour, or the default one.
+    func shade(_ option: Int?) -> Shade {
+        let all = shades
+        return all.first { $0.id == option } ?? all[defaultShade]
     }
 }
 

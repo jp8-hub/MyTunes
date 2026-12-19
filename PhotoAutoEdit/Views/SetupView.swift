@@ -190,8 +190,8 @@ struct SetupView: View {
         guard let previous = finishedSessions.popLast() else { return }
         store.removeLastRecord()
         previous.forgetHabitRecord()
-        finished.removeLast()
-        looks.removeLast()
+        _ = finished.popLast()
+        _ = looks.popLast()
         session = previous
     }
 

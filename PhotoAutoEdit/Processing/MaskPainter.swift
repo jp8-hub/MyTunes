@@ -3,7 +3,7 @@ import CoreImage
 
 /// One finger stroke of the erase brush. Points are normalized 0...1 with the
 /// origin at the bottom left; the width is a fraction of the photo's longer side.
-struct BrushStroke: Equatable {
+struct BrushStroke: Equatable, Codable {
     var points: [CGPoint]
     var width: CGFloat
     /// An eraser stroke takes away what earlier strokes painted.
@@ -27,6 +27,8 @@ struct MaskPainter {
     enum Shape {
         case ellipse(CGRect)
         case polygon([CGPoint])
+        /// A soft-ended line through the points, `width` pixels thick.
+        case line([CGPoint], width: CGFloat)
     }
 
     /// White where the brush strokes went, black elsewhere. Hard edged.
@@ -86,10 +88,21 @@ struct MaskPainter {
                 context.addLines(between: points)
                 context.closePath()
                 context.fillPath()
+            case .line(let points, let width):
+                guard points.count > 1 else { return }
+                context.setLineWidth(width)
+                context.setLineCap(.round)
+                context.setLineJoin(.round)
+                context.setStrokeColor(gray: filling, alpha: 1)
+                context.beginPath()
+                context.addLines(between: points)
+                context.strokePath()
             }
         }
+        var filling: CGFloat = 1
         context.setFillColor(gray: 1, alpha: 1)
         shapes.forEach(draw)
+        filling = 0
         context.setFillColor(gray: 0, alpha: 1)
         cutouts.forEach(draw)
 

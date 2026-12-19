@@ -23,11 +23,20 @@ final class EditSession: ObservableObject, Identifiable {
         guard let fullAnalysis, fullAnalysis.people.indices.contains(index), index != selectedPerson || focusCentres != nil else { return }
         selectedPerson = index
         focusCentres = nil
-        analysis = fullAnalysis.focused(on: index)
-        available = analysis?.availableFeatures() ?? []
+        let focused = fullAnalysis.focused(on: index)
+        analysis = focused
         draft = nil
         scheduleErase()
+        autosaveNow()
+        // Which tools fit this person takes a moment: never on the main thread, and a later pick wins.
+        personGeneration += 1
+        let wanted = personGeneration
+        Task {
+            let features = await Task.detached(priority: .userInitiated) { focused.availableFeatures() }.value
+            if wanted == self.personGeneration { self.available = features }
+        }
     }
+    private var personGeneration = 0
 
     private func makeThumbnails(_ analysis: PhotoAnalysis) -> [UIImage] {
         guard analysis.people.count > 1 else { return [] }
@@ -89,10 +98,22 @@ final class EditSession: ObservableObject, Identifiable {
     /// Several chosen people (centres as fractions of the photo, bottom-left), from editing several photos.
     private var focusCentres: [CGPoint]?
 
-    init(image: UIImage, recipe: EditRecipe, isAutoEdit: Bool = false, focusCentres: [CGPoint]? = nil) {
-        self.focusCentres = focusCentres
+    /// Set for the one photo edited from the home screen: its edits are kept on disk as the user works.
+    private var autosaves = false
+    private let isAutoEdit: Bool
+
+    init(image: UIImage, recipe: EditRecipe, isAutoEdit: Bool = false, focusCentres: [CGPoint]? = nil,
+         restoring: Autosave.State? = nil) {
+        self.focusCentres = restoring?.focusCentres ?? focusCentres
+        let focusCentres = self.focusCentres
+        self.isAutoEdit = isAutoEdit
         original = image
-        self.recipe = recipe
+        self.recipe = restoring?.recipe ?? recipe
+        if let restoring {
+            strokes = restoring.strokes
+            smoothStrokes = restoring.smoothStrokes
+            crop = restoring.crop
+        }
         previewSource = CIImage(image: image.resized(maxSide: 1600)) ?? CIImage()
         preview = image
         let source = previewSource
@@ -119,8 +140,9 @@ final class EditSession: ObservableObject, Identifiable {
                 self.available = self.analysis?.availableFeatures() ?? []
                 self.peopleThumbnails = self.makeThumbnails(full)
             } else if let full = result?.0, full.people.count > 1, let main = full.mainIndex {
-                self.selectedPerson = main
-                self.analysis = full.focused(on: main)
+                let person = restoring?.selectedPerson.flatMap { full.people.indices.contains($0) ? $0 : nil } ?? main
+                self.selectedPerson = person
+                self.analysis = full.focused(on: person)
                 self.available = self.analysis?.availableFeatures() ?? []
                 self.peopleThumbnails = self.makeThumbnails(full)
             } else {
@@ -128,7 +150,7 @@ final class EditSession: ObservableObject, Identifiable {
                 self.available = result?.1 ?? []
             }
             // Bring this photo to the learned look: a dark photo gets more brightness than a bright one.
-            if let target = self.recipe.lookTarget, self.recipe.isTuneOn(.background) {
+            if restoring == nil, let target = self.recipe.lookTarget, self.recipe.isTuneOn(.background) {
                 let start = self.recipe
                 let matched = await Task.detached(priority: .userInitiated) {
                     LookMatcher.match(source, recipe: start, target: target)
@@ -139,7 +161,9 @@ final class EditSession: ObservableObject, Identifiable {
                     self.isRestoring = false
                 }
             }
-            if isAutoEdit {
+            if let restoring {
+                self.autoRecipe = restoring.autoRecipe
+            } else if isAutoEdit {
                 self.autoRecipe = self.recipe
                 self.appliedNote = MyTuneSummary.appliedNote(learned: recipe, applied: self.recipe, available: self.available)
             }
@@ -149,7 +173,41 @@ final class EditSession: ObservableObject, Identifiable {
             self.updateUndoState()
             self.isAnalyzing = false
             self.scheduleErase()
+            self.autosaveNow()
         }
+        resignObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.commitHistory(); self?.autosaveNow() }
+        }
+    }
+
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+    deinit { if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) } }
+
+    // MARK: Autosave
+
+    /// Keeps this photo and its edits on disk from now on (see `Autosave`).
+    func startAutosave() {
+        guard !autosaves else { return }
+        autosaves = true
+        Autosave.begin(original: original, state: autosaveState)
+    }
+
+    /// The photo was saved or closed on purpose.
+    func stopAutosave() {
+        guard autosaves else { return }
+        autosaves = false
+        Autosave.clear()
+    }
+
+    private var autosaveState: Autosave.State {
+        Autosave.State(recipe: recipe, autoRecipe: autoRecipe, strokes: strokes, smoothStrokes: smoothStrokes, crop: crop,
+                       focusCentres: focusCentres, selectedPerson: selectedPerson, isAutoEdit: isAutoEdit)
+    }
+
+    private func autosaveNow() {
+        guard autosaves, !isAnalyzing else { return }
+        Autosave.save(autosaveState)
     }
 
     /// How the photo looks with the current light-and-colour edits.
@@ -164,6 +222,10 @@ final class EditSession: ObservableObject, Identifiable {
     }
 
     func dismissAppliedNote() { appliedNote = nil }
+
+    /// For the self-test: the photo and analysis the preview is made from.
+    var debugSource: CIImage { erasedSource ?? previewSource }
+    var debugAnalysis: PhotoAnalysis? { analysis }
 
     // MARK: Undo and redo
 
@@ -191,6 +253,7 @@ final class EditSession: ObservableObject, Identifiable {
         if history.count > 100 { history.removeFirst(history.count - 100) }
         historyIndex = history.count - 1
         updateUndoState()
+        autosaveNow()
     }
 
     private func updateUndoState() {
@@ -222,6 +285,7 @@ final class EditSession: ObservableObject, Identifiable {
         isRestoring = false
         if strokesChanged { scheduleErase() }
         updateUndoState()
+        autosaveNow()
     }
 
     /// The edits the user changed after MyTune was applied, as (feature, MyTune's value, new value).
@@ -281,7 +345,7 @@ final class EditSession: ObservableObject, Identifiable {
     }
 
     /// Marks the current edits as MyTune's, so they are not offered for learning again.
-    func markLearned() { autoRecipe = recipe }
+    func markLearned() { autoRecipe = recipe; autosaveNow() }
 
     // MARK: Erase brush
 
@@ -362,10 +426,15 @@ final class EditSession: ObservableObject, Identifiable {
 
     // MARK: Rendering
 
+    /// Erasing runs one at a time. Changes while it runs are collected and erased right after, in
+    /// one go; a result that no longer matches the brush strokes or the chosen person is thrown away.
+    private var eraseGeneration = 0
+    private var isEraseRunning = false
+
     private func scheduleErase() {
-        guard let analysis else { return }
-        eraseTask?.cancel()
-        let removePeople = recipe.isActive(.removePeople), strokes = strokes, source = previewSource
+        guard analysis != nil else { return }
+        eraseGeneration += 1
+        let removePeople = recipe.isActive(.removePeople)
         guard removePeople || !strokes.isEmpty else {
             erasedSource = nil
             draft = nil
@@ -374,12 +443,32 @@ final class EditSession: ObservableObject, Identifiable {
             return
         }
         isErasing = true
+        // Fast taps: wait for a short pause, then erase only the latest state.
+        eraseTask?.cancel()
         eraseTask = Task {
-            let erased = await Task.detached(priority: .userInitiated) {
-                PhotoEditor.erase(source, analysis: analysis, removePeople: removePeople, strokes: strokes)
-            }.value
+            try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
-            Diag.log("Erase done: people \(removePeople), strokes \(strokes.count), AI fill \(NeuralInpainter.lastFillUsedModel)")
+            self.runErase()
+        }
+    }
+
+    private func runErase() {
+        guard !isEraseRunning, let analysis else { return }
+        let wanted = eraseGeneration
+        let removePeople = recipe.isActive(.removePeople), strokes = strokes, source = previewSource
+        guard removePeople || !strokes.isEmpty else { return }
+        isEraseRunning = true
+        Task {
+            let erased = await Task.detached(priority: .userInitiated) {
+                autoreleasepool { PhotoEditor.erase(source, analysis: analysis, removePeople: removePeople, strokes: strokes) }
+            }.value
+            self.isEraseRunning = false
+            guard wanted == self.eraseGeneration else {
+                // Something changed meanwhile: erase again with what is wanted now.
+                if self.isErasing { self.runErase() }
+                return
+            }
+            Diag.log("Erase done: people \(removePeople), strokes \(strokes.count)")
             self.erasedSource = erased
             self.draft = nil
             self.isErasing = false
@@ -398,7 +487,24 @@ final class EditSession: ObservableObject, Identifiable {
         renderTask = Task {
             try? await Task.sleep(nanoseconds: 180_000_000)
             guard !Task.isCancelled, wanted == self.generation else { return }
-            await self.renderSharp(generation: wanted)
+            self.requestSharp()
+        }
+    }
+
+    /// One sharp render at a time; requests while it runs become one more render afterwards.
+    private var isSharpRunning = false
+    private var sharpPending = false
+
+    private func requestSharp() {
+        if isSharpRunning { sharpPending = true; return }
+        isSharpRunning = true
+        Task {
+            await self.renderSharp(generation: self.generation)
+            self.isSharpRunning = false
+            if self.sharpPending {
+                self.sharpPending = false
+                self.requestSharp()
+            }
         }
     }
 
@@ -438,7 +544,9 @@ final class EditSession: ObservableObject, Identifiable {
         let recipe = recipe, wanted = generation, smooth = smoothStrokes
         Task {
             let image = await Task.detached(priority: .userInitiated) {
-                PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth))
+                autoreleasepool {
+                    PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth))
+                }
             }.value
             // Never cover a sharp picture of the same or a newer state with a draft.
             if let image, wanted > self.shownGeneration || (wanted == self.shownGeneration && !self.shownIsSharp) {
@@ -458,10 +566,12 @@ final class EditSession: ObservableObject, Identifiable {
         guard let analysis else { return }
         let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes
         let (image, limited) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool) in
-            let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth))
-            return (image, Warper.lastLimited)
+            autoreleasepool {
+                let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth))
+                return (image, Warper.lastLimited)
+            }
         }.value
-        guard !Task.isCancelled, let image, wanted >= self.shownGeneration else { return }
+        guard let image, wanted >= self.shownGeneration else { return }
         if limited { appliedNote = "Shape edits toned down on this photo to keep the background clean" }
         preview = image
         shownGeneration = wanted

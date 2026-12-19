@@ -11,6 +11,11 @@ struct FaceInfo {
     var innerLips: [CGPoint]
     var outerLips: [CGPoint]
     var contour: [CGPoint]
+    var leftBrow: [CGPoint] = []
+    var rightBrow: [CGPoint] = []
+    /// The pupil centres (one point each, when found).
+    var leftPupil: [CGPoint] = []
+    var rightPupil: [CGPoint] = []
 }
 
 /// Body joints in image pixels (bottom-left origin).
@@ -176,7 +181,9 @@ struct PhotoAnalysis {
         return FaceInfo(bounds: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y),
                         leftEye: points(marks.leftEye), rightEye: points(marks.rightEye), nose: points(marks.nose),
                         innerLips: points(marks.innerLips), outerLips: points(marks.outerLips),
-                        contour: points(marks.faceContour))
+                        contour: points(marks.faceContour),
+                        leftBrow: points(marks.leftEyebrow), rightBrow: points(marks.rightEyebrow),
+                        leftPupil: points(marks.leftPupil), rightPupil: points(marks.rightPupil))
     }
 
     private static func bodyInfo(_ pose: VNHumanBodyPoseObservation, cropSize: CGSize, map: (CGPoint) -> CGPoint) -> BodyInfo {
@@ -374,6 +381,10 @@ extension PhotoAnalysis {
             f.innerLips = points(face.innerLips)
             f.outerLips = points(face.outerLips)
             f.contour = points(face.contour)
+            f.leftBrow = points(face.leftBrow)
+            f.rightBrow = points(face.rightBrow)
+            f.leftPupil = points(face.leftPupil)
+            f.rightPupil = points(face.rightPupil)
             return f
         }
         result.bodies = bodies.map { body in

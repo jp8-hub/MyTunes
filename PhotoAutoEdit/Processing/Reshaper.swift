@@ -499,14 +499,27 @@ extension Reshaper {
 extension PhotoAnalysis {
     /// The edits that can change this photo. Only edits whose subject is missing from the
     /// photo (no face, no other people, no visible legs …) are left out.
+    /// Faces large enough for make-up, eye colour and the other fine face colour tools.
+    var makeupFaces: [FaceInfo] { faces.filter { $0.bounds.width >= 70 } }
+
     func availableFeatures() -> Set<EditFeature> {
         var result = Set<EditFeature>()
         for feature in EditFeature.allCases {
             switch feature {
             case .exposure, .warmth, .contrast, .saturation:
                 result.insert(feature)
-            case .smoothSkin, .brightenEyes, .lipColour:
+            case .smoothSkin, .brightenEyes:
                 if !faces.isEmpty { result.insert(feature) }
+            case .lipColour, .blush, .darkCircles, .blemishes:
+                // Make-up needs a face big enough to show it (a face of a few dozen pixels only gets smudged).
+                if !makeupFaces.isEmpty { result.insert(feature) }
+            case .brows:
+                if makeupFaces.contains(where: { $0.leftBrow.count >= 3 || $0.rightBrow.count >= 3 }) { result.insert(feature) }
+            case .mascara, .eyeColour:
+                // Needs an eye open enough to show the lashes and the iris.
+                if makeupFaces.contains(where: { face in
+                    [face.leftEye, face.rightEye].contains { $0.count >= 6 && $0.boundingBox.height > $0.boundingBox.width * 0.18 }
+                }) { result.insert(feature) }
             case .whitenTeeth:
                 // Only when the mouth is open enough to show teeth.
                 if faces.contains(where: { face in
@@ -534,7 +547,14 @@ extension PhotoAnalysis {
     /// Why an edit is missing for this photo, in a few words.
     static func missingReason(for feature: EditFeature) -> String {
         switch feature.group {
-        case .face: return feature == .whitenTeeth ? "no teeth showing" : "no face found"
+        case .face, .makeup:
+            switch feature {
+            case .whitenTeeth: return "no teeth showing"
+            case .eyeColour, .mascara: return "eyes closed or face too small"
+            case .brows: return "brows not visible"
+            case .lipColour, .blush, .darkCircles, .blemishes: return "face too small"
+            default: return "no face found"
+            }
         case .body: return feature == .lengthenLegs ? "legs not visible" : "body not found"
         case .background:
             switch feature {

@@ -85,7 +85,12 @@ enum Warper {
 
     /// Set when the last warp was toned down or left out because it would have changed the
     /// background (the safety net; with a person mask this should never happen).
-    nonisolated(unsafe) static var lastLimited = false
+    /// Whether the last `apply` on this thread had to tone shape edits down. Per thread, so the
+    /// draft and the sharp preview, rendered at the same time, never mix up their answers.
+    static var lastLimited: Bool {
+        get { Thread.current.threadDictionary["MyTune.warperLimited"] as? Bool ?? false }
+        set { Thread.current.threadDictionary["MyTune.warperLimited"] = newValue }
+    }
 
     /// Safety net: a shape edit may move the person, never the room. When a result changes more
     /// than 1 % of the background, the edit is tried at half strength, and otherwise left out.

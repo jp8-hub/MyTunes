@@ -3,12 +3,13 @@ import SwiftUI
 /// Shows a photo with its edits and lets the user change every edit by hand.
 /// The editor's tabs: the three edit areas plus cropping.
 enum EditorTab: Hashable, Identifiable, CaseIterable {
-    case face, body, background, crop
+    case face, makeup, body, background, crop
     var id: Self { self }
-    var title: String { self == .crop ? "Crop" : group!.title }
+    var title: String { group?.title ?? "Crop" }
     var group: EditGroup? {
         switch self {
         case .face: return .face
+        case .makeup: return .makeup
         case .body: return .body
         case .background: return .background
         case .crop: return nil
@@ -330,7 +331,9 @@ struct EditorView: View {
 
     /// What the brush has painted so far, drawn on the photo (it zooms with the photo).
     private func brushOverlay(fitted: CGRect, crop: CropSettings) -> some View {
-        let strokes = (brushTool == .erase ? pendingErase : session.smoothStrokes)
+        // Erase strokes stay marked until erased; smoothing strokes show only while painting, so the
+        // smoothed skin itself is what you see.
+        let strokes = (brushTool == .erase ? pendingErase : [])
             + (currentStroke.isEmpty ? [] : [BrushStroke(points: currentStroke, width: brushPoints / zoom / max(fitted.width, fitted.height, 1)
                                                          * max(crop.rect.width * session.original.size.width, crop.rect.height * session.original.size.height)
                                                          / max(session.original.size.width, session.original.size.height, 1),

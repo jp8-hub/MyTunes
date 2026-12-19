@@ -1,7 +1,8 @@
 import CoreImage
 import Foundation
 
-// Regression gate: every shape tool at -100, -50, +50 and +100 on every test photo.
+// Regression gate: every shape tool at -100, -50, +50 and +100 on every test photo, and every face
+// colour / make-up tool at 50 and 100 (visible on the face, nothing changed outside it).
 // Fails when a tool changes more than 1 % of the background (everything well away from the
 // people) or when a tool the photo offers changes nothing. Usage: gate <photo>...
 Diag.echo = CommandLine.arguments.contains("-v")
@@ -44,7 +45,21 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
         }
         if !moved { failures.append("\(name) \(feature.rawValue): offered but changes nothing") }
     }
-    print("\(name): \(available.filter(\.isShape).count) shape tools checked \(line.isEmpty ? "" : line.joined(separator: ", "))")
+    // Face colour and make-up tools: a visible change on the face at 50 and 100, nothing outside it.
+    for feature in ToolCheck.faceColourTools where available.contains(feature) {
+        for amount in [0.5, 1.0] {
+            checks += 1
+            // Blemishes are checked on the photo with a few spots added, so there is something to remove.
+            let photo = feature == .blemishes ? ToolCheck.withSpots(source, analysis: analysis) : source
+            let before = feature == .blemishes ? PhotoEditor.render(photo, analysis: analysis, recipe: recipe(nil, 0)) : base
+            guard let r = ToolCheck.measure(feature, base: before, edited: PhotoEditor.render(photo, analysis: analysis, recipe: recipe(feature, amount)),
+                                            analysis: analysis) else { continue }
+            if !r.passed {
+                failures.append("\(name) \(feature.rawValue) \(Int(amount * 100)): visible \(r.visible) px (needs \(r.needed)), outside the face \(r.outside) px")
+            }
+        }
+    }
+    print("\(name): \(available.filter(\.isShape).count) shape tools, \(ToolCheck.faceColourTools.filter { available.contains($0) }.count) face colour tools checked \(line.isEmpty ? "" : line.joined(separator: ", "))")
 }
 print("GATE: \(checks - failures.count)/\(checks) passed")
 for f in failures { print("  FAIL \(f)") }

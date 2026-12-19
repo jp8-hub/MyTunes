@@ -52,8 +52,17 @@ enum NeuralInpainter {
         return cached
     }
 
+    /// Only one fill at a time: each one needs a few hundred MB, and fast tapping must never start
+    /// several side by side.
+    private static let runLock = NSLock()
+
     /// Fills `hole` (white = remove). `protect` (white) is never changed. Returns nil if the model is missing.
     static func fill(_ image: CIImage, hole: CIImage, protect: CIImage?) -> CIImage? {
+        runLock.lock(); defer { runLock.unlock() }
+        return autoreleasepool { fillLocked(image, hole: hole, protect: protect) }
+    }
+
+    private static func fillLocked(_ image: CIImage, hole: CIImage, protect: CIImage?) -> CIImage? {
         lastFillUsedModel = false
         guard let model else { return nil }
         let extent = image.extent.integral
