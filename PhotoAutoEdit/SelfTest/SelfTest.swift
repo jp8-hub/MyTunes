@@ -13,7 +13,9 @@ import UIKit
 /// sitting: "School girl with an iPad (6659992675)" (CC BY 2.0), "Fleet Girl Wearing Equitment on Floor of
 /// Yard 20140705" (CC BY 3.0), "A woman sitting on a bench in Autumn (13 October 2018)" (CC BY-SA 2.0),
 /// "Knitted Dress as additional warm layer over street clothing - ginger woman sitting on …" (CC BY-SA 4.0),
-/// "Young woman wearing athleisure and sitting on a bench in Madison, Wisconsin 2020" (CC BY 2.0).
+/// "Young woman wearing athleisure and sitting on a bench in Madison, Wisconsin 2020" (CC BY 2.0);
+/// sunglasses: "Kim Hyun-ah at Incheon Airport on September 3, 2016 01" (147 Company, CC BY 4.0),
+/// "2016-04-21 Chelsea at Denizens 1272 a (27766572362)" (Edward Kimmel, CC BY-SA 2.0).
 @MainActor
 enum SelfTest {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("-selftest") }
@@ -24,7 +26,9 @@ enum SelfTest {
                          "selftest-side-iphone.heic", "selftest-group-iphone.heic",
                          // Not standing: sitting on the floor, on benches, legs crossed, perched.
                          "selftest-sit-floor.jpg", "selftest-sit-floor2.jpg", "selftest-sit-bench.jpg",
-                         "selftest-sit-crossed.jpg", "selftest-sit-perch.jpg"]
+                         "selftest-sit-crossed.jpg", "selftest-sit-perch.jpg",
+                         // Sunglasses: the eye tools must leave the lenses alone.
+                         "selftest-sunglasses.jpg", "selftest-sunglasses-pair.jpg"]
 
     /// The owner's own test photos, copied onto the phone into Documents/private-tests (never in the app or in git).
     nonisolated static var privatePhotos: [URL] {

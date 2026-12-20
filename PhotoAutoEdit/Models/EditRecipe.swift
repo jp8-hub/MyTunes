@@ -264,6 +264,17 @@ struct EditRecipe: Codable, Equatable {
         return recipe
     }
 
+    /// Everything at 0 (switches off): the clean start for redoing the 3-photo setup.
+    static var neutral: EditRecipe {
+        var recipe = starter
+        for feature in EditFeature.allCases {
+            var setting = feature.defaultSetting
+            if feature.isSwitchOnly { setting.enabled = false } else { setting.amount = 0 }
+            recipe[feature] = setting
+        }
+        return recipe
+    }
+
     subscript(feature: EditFeature) -> FeatureSetting {
         get { features[feature.rawValue] ?? feature.defaultSetting }
         set { features[feature.rawValue] = newValue }

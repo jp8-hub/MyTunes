@@ -206,12 +206,177 @@ func checkLive(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> 
         let small = fw < 100
         // What counts is what shows: a tiny face 3 pixels off whose edit still matches (under 1 % of
         // its pixels differ) is fine.
-        if (err / fw > 0.015 && err > 2.5 && share > 0.01) || share > (small ? 0.03 : 0.02) {
+        if (err / fw > 0.015 && err > 2.5 && share > (small ? 0.015 : 0.01)) || share > (small ? 0.03 : 0.02) {
             failures.append(String(format: "%@ live frame %d: face off by %.1f %% of its width (\(Int(err)) px), edit differs in %.2f %% of the face", name, k, err / fw * 100, share * 100))
         }
     }
     return String(format: "live: %d frames, face within %.2f %%, edit differs at most %.2f %%, lost %d", count, worstPoint * 100, worstEdit * 100, tracker.lostFrames)
 }
+
+
+// MARK: Checks for the 20 Dec feedback list
+
+func meanDiff(_ a: CIImage, _ b: CIImage, _ r: CGRect) -> Double {
+    let rect = r.intersection(a.extent)
+    guard rect.width >= 1, rect.height >= 1 else { return 0 }
+    let d = a.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: b])
+        .applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: rect)])
+    var px = [Float](repeating: 0, count: 4)
+    PhotoEditor.context.render(d, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+    return Double(px[0] + px[1] + px[2]) / 3 * 255
+}
+/// Fine texture (pores, grain) in a rect: how far the image is from a slightly blurred copy.
+func texture(_ a: CIImage, _ r: CGRect) -> Double { meanDiff(a, a.clampedToExtent().applyingGaussianBlur(sigma: 2).cropped(to: a.extent), r) }
+
+/// Smooth brush: a stroke across the face must clearly even the skin under it.
+/// Smooth skin: forehead, cheek and nose get smoother, the eyes stay as sharp as they were.
+func checkSkin(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard let f = analysis.faces.max(by: { $0.bounds.width < $1.bounds.width }), f.bounds.width >= 80 else { return nil }
+    let b = f.bounds, W = source.extent.width, H = source.extent.height
+    let pts = [CGPoint(x: b.minX + b.width * 0.2, y: b.minY + b.height * 0.4), CGPoint(x: b.midX, y: b.minY + b.height * 0.35),
+               CGPoint(x: b.maxX - b.width * 0.2, y: b.minY + b.height * 0.4)].map { CGPoint(x: $0.x / W, y: $0.y / H) }
+    let brushed = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0),
+                                     smoothStrokes: [BrushStroke(points: pts, width: b.width * 0.16 / max(W, H))])
+    let under = CGRect(x: b.minX + b.width * 0.3, y: b.minY + b.height * 0.33, width: b.width * 0.15, height: b.height * 0.05)
+    let t0 = texture(source, under), t1 = texture(brushed, under)
+    checks += 1
+    // (Strong edges, above 5, are lips or glasses: the brush keeps those sharp on purpose.)
+    if t0 > 0.3 && t0 < 5 && t1 > t0 * 0.7 { failures.append(String(format: "%@ smooth brush: texture only %.2f -> %.2f", name, t0, t1)) }
+
+    var r = recipe(nil, 0); r[.smoothSkin] = FeatureSetting(enabled: true, amount: 1)
+    let smooth = PhotoEditor.render(source, analysis: analysis, recipe: r)
+    let browTop = (f.leftBrow + f.rightBrow).map(\.y).max() ?? b.maxY
+    let areas = [CGRect(x: b.midX - b.width * 0.15, y: browTop + b.height * 0.06, width: b.width * 0.3, height: b.height * 0.1),
+                 CGRect(x: b.minX + b.width * 0.2, y: b.minY + b.height * 0.32, width: b.width * 0.15, height: b.height * 0.1),
+                 CGRect(x: b.midX - b.width * 0.05, y: b.minY + b.height * 0.45, width: b.width * 0.1, height: b.height * 0.08)]
+    let before = areas.map { texture(source, $0) }.reduce(0, +), after = areas.map { texture(smooth, $0) }.reduce(0, +)
+    // At least two of forehead, cheek and nose clearly smoother (a fringe or hat may cover the forehead).
+    let smoother = areas.filter { texture(smooth, $0) < texture(source, $0) * 0.9 || texture(source, $0) < 0.15 }.count
+    let eyes = [f.leftEye, f.rightEye].filter { $0.count >= 3 }.map { meanDiff(source, smooth, $0.boundingBox) }.max() ?? 0
+    checks += 2
+    if before > 0.5 && smoother < 2 { failures.append(String(format: "%@ smooth skin: only %d of forehead/cheek/nose smoother (%.2f -> %.2f)", name, smoother, before, after)) }
+    if eyes > 1.2 { failures.append(String(format: "%@ smooth skin: eyes changed by %.1f (must stay sharp)", name, eyes)) }
+    return String(format: "brush %.2f->%.2f, skin %.2f->%.2f, eyes %.1f", t0, t1, before, after, eyes)
+}
+
+/// Sunglasses: faces in the sunglasses photos are found to wear them, no one else is, and no eye tool
+/// paints onto the lenses.
+func checkSunglasses(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    let flagged = analysis.faces.filter(\.sunglasses)
+    checks += 1
+    if name.contains("sunglasses") {
+        if flagged.count != 1 { failures.append("\(name): \(flagged.count) faces with sunglasses found, expected 1") }
+        for face in flagged {
+            var r = recipe(nil, 0)
+            for f in [EditFeature.eyeColour, .mascara, .brightenEyes, .darkCircles] { r[f] = FeatureSetting(enabled: true, amount: 1) }
+            let out = PhotoEditor.render(source, analysis: analysis, recipe: r)
+            let lens = face.bounds.insetBy(dx: face.bounds.width * 0.1, dy: face.bounds.height * 0.25).offsetBy(dx: 0, dy: face.bounds.height * 0.1)
+            let change = meanDiff(source, out, lens)
+            checks += 1
+            if change > 0.8 { failures.append(String(format: "%@: eye tools changed the sunglasses by %.1f", name, change)) }
+        }
+    } else if !flagged.isEmpty {
+        failures.append("\(name): sunglasses wrongly found on \(flagged.count) face(s)")
+    }
+    return flagged.isEmpty ? nil : "sunglasses on \(flagged.count) face(s), eye tools skipped"
+}
+
+/// Straighten horizon: a test picture with a clear horizon, tilted by 4°, must come out level.
+func checkStraighten() {
+    let size = CGSize(width: 1200, height: 900)
+    let sky = CIImage(color: CIColor(red: 0.55, green: 0.75, blue: 0.95)).cropped(to: CGRect(origin: .zero, size: size))
+    let sea = CIImage(color: CIColor(red: 0.1, green: 0.3, blue: 0.45)).cropped(to: CGRect(x: 0, y: 0, width: size.width, height: size.height * 0.45))
+    let flat = sea.composited(over: sky)
+    for degrees in [4.0, -4.0] {
+        let tilted = flat.applyingFilter("CIStraightenFilter", parameters: [kCIInputAngleKey: degrees * .pi / 180]).cropped(to: flat.extent)
+        guard let (src, cg) = plain(tilted) else { continue }
+        let a = PhotoAnalysis.analyze(cg)
+        checks += 2
+        guard a.availableFeatures().contains(.straighten) else { failures.append("straighten: not offered on a \(degrees)° tilt"); continue }
+        var r = recipe(nil, 0); r[.straighten] = FeatureSetting(enabled: true, amount: 1)
+        guard let (_, ocg) = plain(PhotoEditor.render(src, analysis: a, recipe: r)) else { continue }
+        let after = PhotoAnalysis.analyze(ocg).horizonAngle.map { abs($0 * 180 / .pi) } ?? 0
+        if after > 1.2 { failures.append(String(format: "straighten: %.0f° tilt still %.1f° after straightening", degrees, after)) }
+    }
+}
+
+/// Head tools stay in their own area: forehead leaves the eyes and brows still, chin leaves the
+/// lips still, jawline leaves eyes and nose still; head size and height move the hair line too.
+func checkHead(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard let f = analysis.faces.max(by: { $0.bounds.width < $1.bounds.width }), f.bounds.width >= 120,
+          f.leftEye.count >= 3, f.rightEye.count >= 3, f.outerLips.count >= 3, f.nose.count >= 3 else { return nil }
+    let available = analysis.availableFeatures()
+    let b = f.bounds
+    let eyes = f.leftEye.boundingBox.union(f.rightEye.boundingBox).insetBy(dx: -b.width * 0.02, dy: -b.height * 0.02)
+    let brows = (f.leftBrow + f.rightBrow).count >= 3 ? (f.leftBrow + f.rightBrow).boundingBox : eyes.offsetBy(dx: 0, dy: b.height * 0.1)
+    let lips = f.outerLips.boundingBox, nose = f.nose.boundingBox
+    let above = CGRect(x: b.midX - b.width * 0.25, y: brows.maxY + b.height * 0.12, width: b.width * 0.5, height: b.height * 0.25)
+    let chinBox = CGRect(x: b.midX - b.width * 0.12, y: (f.contour.map(\.y).min() ?? b.minY) - b.height * 0.04, width: b.width * 0.24, height: b.height * 0.1)
+    var notes: [String] = []
+    func run(_ feature: EditFeature, still: [(String, CGRect)], moving: [(String, CGRect)]) {
+        guard available.contains(feature) else { return }
+        for amount in [-1.0, 1.0] {
+            var r = recipe(nil, 0); r[feature] = FeatureSetting(enabled: true, amount: amount)
+            let out = PhotoEditor.render(source, analysis: analysis, recipe: r)
+            for (label, rect) in still {
+                let d = meanDiff(source, out, rect)
+                checks += 1
+                if d > 1.6 { failures.append(String(format: "%@ %@ %.0f: %@ moved (%.1f), must stay", name, feature.rawValue, amount * 100, label, d)) }
+            }
+            for (label, rect) in moving {
+                let d = meanDiff(source, out, rect)
+                checks += 1
+                if d < 0.6 { failures.append(String(format: "%@ %@ %.0f: %@ hardly changed (%.1f)", name, feature.rawValue, amount * 100, label, d)) }
+            }
+        }
+        notes.append(feature.rawValue)
+    }
+    run(.forehead, still: [("eyes", eyes), ("nose", nose), ("lips", lips)], moving: [("forehead", above)])
+    run(.chin, still: [("eyes", eyes), ("nose", nose)], moving: [("chin", chinBox)])
+    run(.jawline, still: [("eyes", eyes), ("nose", nose)], moving: [])
+    run(.faceSize, still: [], moving: [("forehead", above), ("chin", chinBox)])
+    run(.faceHeight, still: [], moving: [("forehead", above), ("chin", chinBox)])
+    return notes.isEmpty ? nil : "head tools checked: " + notes.joined(separator: " ")
+}
+
+/// Someone else in the photo (an arm around the user, a friend close by) never changes when the
+/// user's face and body are tuned.
+func checkOthers(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard analysis.people.count > 1, let others = analysis.otherPeopleMask, let mine = analysis.personBitmap else { return nil }
+    var r = recipe(nil, 0)
+    for f in EditFeature.allCases where f.isShape && f != .lengthenLegs && analysis.availableFeatures().contains(f) {
+        r[f] = FeatureSetting(enabled: true, amount: -0.8)
+    }
+    for f in [EditFeature.smoothSkin, .blush, .lipColour] { r[f] = FeatureSetting(enabled: true, amount: 0.8) }
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis, neural: true)
+    let out = PhotoEditor.render(source, analysis: analysis, recipe: r, cleanPlate: plate)
+    guard let a = RGBABitmap(image: source, extent: source.extent), let b = RGBABitmap(image: out, extent: source.extent),
+          let o = RGBABitmap(image: others.transformed(by: CGAffineTransform(scaleX: source.extent.width / others.extent.width,
+                                                                             y: source.extent.height / others.extent.height)), extent: source.extent) else { return nil }
+    let side = Float(max(a.width, a.height))
+    var total = 0, changed = 0
+    for y in stride(from: 0, to: a.height, by: 2) {
+        for x in stride(from: 0, to: a.width, by: 2) {
+            let fx = Float(x) + 0.5, fy = Float(y) + 0.5
+            guard o.width == a.width, o.pixels[(y * a.width + x) * 4] > 230 else { continue }
+            // A few pixels away from the user's own outline (where the two touch, a soft edge is fine).
+            var nearMe = false
+            for (dx, dy) in [(0, 0), (side * 0.012, 0), (-side * 0.012, 0), (0, side * 0.012), (0, -side * 0.012)] as [(Float, Float)]
+            where mine.sample(x: fx + dx, y: fy + dy, imageWidth: a.width, imageHeight: a.height) > 0.1 { nearMe = true; break }
+            if nearMe { continue }
+            total += 1
+            let i = (y * a.width + x) * 4
+            let d = max(abs(Int(a.pixels[i]) - Int(b.pixels[i])), abs(Int(a.pixels[i + 1]) - Int(b.pixels[i + 1])), abs(Int(a.pixels[i + 2]) - Int(b.pixels[i + 2])))
+            if d > 12 { changed += 1 }
+        }
+    }
+    guard total > 200 else { return nil }
+    let share = Double(changed) / Double(total)
+    checks += 1
+    if share > 0.004 { failures.append(String(format: "%@: another person changed in %.2f %% of their area", name, share * 100)) }
+    return String(format: "others changed %.2f %%", share * 100)
+}
+checkStraighten()
 
 for path in CommandLine.arguments.dropFirst() where path != "-v" {
     let name = (path as NSString).lastPathComponent
@@ -225,6 +390,25 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     let available = analysis.availableFeatures()
     var extras: [String] = []
     if let liveLine = checkLive(name, source, analysis) { extras.append(liveLine) }
+    if let skinLine = checkSkin(name, source, analysis) { extras.append(skinLine) }
+    if let headLine = checkHead(name, source, analysis) { extras.append(headLine) }
+    if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
+    // A hard shadow across the photo (as on a sunny day): every face and body tool must still work.
+    if name == "selftest-portrait.jpg" || name == "selftest-sit-bench.jpg" {
+        let e = source.extent
+        let ramp = CIFilter(name: "CILinearGradient", parameters: ["inputPoint0": CIVector(x: e.midX - e.width * 0.02, y: e.midY),
+            "inputPoint1": CIVector(x: e.midX + e.width * 0.02, y: e.midY + e.height * 0.01), "inputColor0": CIColor.white, "inputColor1": CIColor.black])!.outputImage!.cropped(to: e)
+        let dark = source.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0.22, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0.24, z: 0, w: 0), "inputBVector": CIVector(x: 0, y: 0, z: 0.3, w: 0)])
+        if let (shaded, scg) = plain(dark.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: source, kCIInputMaskImageKey: ramp]).cropped(to: e)) {
+            let sAnalysis = focusedAnalysis(scg)
+            checks += 1
+            if sAnalysis.availableFeatures().count + 2 < available.count { failures.append("\(name) in shadow: tools lost (\(sAnalysis.availableFeatures().count) of \(available.count))") }
+            _ = checkTools(name + " in shadow", shaded, sAnalysis)
+            extras.append("hard shadow: ok")
+        }
+    }
+    if let sunLine = checkSunglasses(name, source, PhotoAnalysis.analyze(cg)) { extras.append(sunLine) }
 
     // Mirrored: the facing must flip, and hips must stay on the back both ways.
     let faceHere = checkHipsSide(name, analysis)

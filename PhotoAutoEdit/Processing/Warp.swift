@@ -75,6 +75,18 @@ struct WarpPlan {
     var mask: MaskBitmap?
 
     var isEmpty: Bool { ops.isEmpty && legs == nil }
+
+    /// The largest distance any pixel is moved, in pixels (about): a tool whose plan moves next to
+    /// nothing is not offered, since a slider that changes nothing visible looks broken.
+    var strongestMove: CGFloat {
+        let moves = ops.map { op -> CGFloat in
+            switch op.kind {
+            case .push(_, let shift): return abs(shift)
+            case .magnify(let strength): return abs(strength) * op.reachInside * 0.6
+            }
+        }
+        return max(moves.max() ?? 0, legs == nil ? 0 : 100)
+    }
 }
 
 /// Applies a `WarpPlan` on the CPU. Moves pixels without zooming or cropping

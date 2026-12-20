@@ -21,6 +21,33 @@ enum BrushTool { case erase, smooth }
 
 /// "Erasing…", "Smoothing…": a small capsule at the top right while something takes a moment.
 /// It waits 150 ms before showing (instant edits don't flicker) and never blocks a touch.
+/// Big and clear while erasing: a soft veil with a moving shine and "Removing…".
+struct EraseWorkingCard: View {
+    @State private var phase: CGFloat = -1
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.18)
+            LinearGradient(colors: [.clear, Color.white.opacity(0.22), .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 160)
+                .rotationEffect(.degrees(18))
+                .offset(x: phase * 320)
+                .blendMode(.plusLighter)
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.large).tint(.white)
+                Text("Removing…").font(.headline).foregroundStyle(.white)
+                Text("Filling in the background. A few seconds.").font(.caption).foregroundStyle(.white.opacity(0.8))
+            }
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.black.opacity(0.55)))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Theme.blush.opacity(0.7), lineWidth: 1.5))
+        }
+        .clipped()
+        .onAppear { withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 } }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Removing, filling in the background")
+    }
+}
+
 struct WorkingBadge: View {
     let label: String?
     @State private var shown: String?
@@ -70,7 +97,7 @@ struct EditorView: View {
     /// The brush rubs out what was painted instead of painting.
     @State private var eraserOn = false
     @State private var brushSize = 0.3
-    @State private var smoothStrength = 0.7
+    @State private var smoothStrength = 0.85
     /// Painted with the erase brush but not erased yet: can still be rubbed out or undone stroke by stroke.
     @State private var pendingErase: [BrushStroke] = []
     /// The brush stroke being drawn right now (normalized, bottom-left origin).
@@ -309,6 +336,13 @@ struct EditorView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(12)
                     .allowsHitTesting(false)
+                // Erasing takes a few seconds: say so clearly, right on the photo.
+                if session.isErasing {
+                    EraseWorkingCard()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
 
                 if let tool = brushTool, !isCropping {
                     Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"

@@ -31,7 +31,7 @@ enum PersonLayer {
     }
 
     /// The person moved by `plan`, laid over the untouched background; uncovered parts from `plate`.
-    static func apply(_ plan: WarpPlan, to image: CIImage, plate: CIImage, mask bitmap: MaskBitmap) -> CIImage {
+    static func apply(_ plan: WarpPlan, to image: CIImage, plate: CIImage, mask bitmap: MaskBitmap, others: CIImage? = nil) -> CIImage {
         guard !plan.isEmpty else { return image }
         let extent = image.extent
         var free = plan
@@ -73,8 +73,27 @@ enum PersonLayer {
             .cropped(to: extent)
         let background = plate.cropped(to: extent)
             .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: gone])
+        // Narrow gaps between two parts of the person (an armpit, an arm resting on the body): what
+        // shows there is mostly the person, never real background, so it comes from the moved photo
+        // itself instead of the AI-filled background (which painted a background-coloured patch
+        // into the armpit). A closing of the moved outline finds those gaps.
+        let gapRadius = max(2, side * 0.01)
+        let closed = movedMask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: gapRadius])
+            .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: gapRadius])
+            .cropped(to: extent)
+        // Never someone else: an arm around the user, or a friend standing close, stays exactly as it was.
+        var gaps = closed
+        if let others {
+            let sized = others.transformed(by: CGAffineTransform(translationX: -others.extent.minX, y: -others.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: extent.width / max(others.extent.width, 1), y: extent.height / max(others.extent.height, 1)))
+            let away = sized.transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.004)])
+                .applyingFilter("CIColorInvert").cropped(to: extent)
+            gaps = closed.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: away]).cropped(to: extent)
+        }
+        let keep = gaps.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: movedMask]).cropped(to: extent)
         let layered = movedPerson.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
-                                                                                 kCIInputMaskImageKey: movedMask])
+                                                                                 kCIInputMaskImageKey: keep])
             .cropped(to: extent)
         // Nothing can change beyond where the moves reach: there the photo stays exactly as it was.
         var reach = CGRect.null

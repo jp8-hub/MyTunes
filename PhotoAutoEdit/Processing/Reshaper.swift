@@ -37,6 +37,26 @@ enum Reshaper {
                 scale = plausibleSize(of: body, in: analysis)
             }
             guard let scale else { continue }
+            // Sitting (on the floor, curled up, a coat over the lap): the hips are often not found.
+            // Then the waist and hips sit about 1.3 shoulder widths below the shoulders, along the
+            // body, when the person's outline is clearly still there (so a half-body photo gets none).
+            if torso(body) == nil, let mask, let width = shoulderWidth(body),
+               let l = body.joints[.leftShoulder] ?? body.joints[.neck], let r = body.joints[.rightShoulder] ?? body.joints[.neck] {
+                let centre = mid(l, r)
+                var along = CGVector(dx: 0, dy: -1)
+                if let head = body.joints[.nose] ?? analysis.faces.first?.bounds.center {
+                    let v = CGVector(from: head, to: centre).normalized
+                    if v.dy < -0.3 { along = v }
+                }
+                // Along the body first, then leaning less, then straight down; the nearest fit wins.
+                let directions = [along, CGVector(dx: along.dx * 0.5, dy: (along.dy - 1) * 0.5).normalized, CGVector(dx: 0, dy: -1)]
+                search: for distance in [1.3, 1.1] as [CGFloat] {
+                    for d in directions {
+                        let guess = CGPoint(x: centre.x + d.dx * width * distance, y: centre.y + d.dy * width * distance)
+                        if guess.y > 0, mask.contains(guess) { body.joints[.root] = guess; break search }
+                    }
+                }
+            }
             var ops: [WarpOp] = []
             ops += waist(body, mask: mask, value: recipe.amount(.waist))
             ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
@@ -53,7 +73,8 @@ enum Reshaper {
                 op.reachOutside = min(op.reachOutside, scale * 0.6)
                 op.reachAlong = min(op.reachAlong, scale * 0.8)
                 if case .push(let direction, let shift) = op.kind {
-                    op.kind = .push(direction: direction, shift: max(-scale * 0.12, min(scale * 0.12, shift)))
+                    // Fuller (outward, negative) moves bend the picture more than slimmer ones: half the limit.
+                    op.kind = .push(direction: direction, shift: max(-scale * 0.06, min(scale * 0.12, shift)))
                 }
                 return op
             }
@@ -85,12 +106,24 @@ enum Reshaper {
             return side < 0 ? face.bounds.minX + fw * 0.06 : face.bounds.maxX - fw * 0.06
         }
 
-        // Face size: scale the whole face around its centre, fading out into hair and neck.
+        // Landmarks the head edits measure from.
+        let browTop = [face.leftBrow, face.rightBrow].flatMap { $0 }.map(\.y).max()
+            ?? (([face.leftEye, face.rightEye].flatMap { $0 }.map(\.y).max() ?? face.bounds.midY) + fh * 0.08)
+        let noseBase = face.nose.map(\.y).min() ?? (chin.y + fh * 0.33)
+        // Facial thirds: hairline to brows is about as tall as brows to the base of the nose.
+        let hairlineY = browTop + max(fh * 0.18, (browTop - noseBase) * 0.85)
+        // The top of the head (hair included) and the middle of the whole head.
+        let headTop = hairlineY + fh * 0.22
+        let headCentre = CGPoint(x: centreX, y: (headTop + chin.y) / 2)
+
+        // Head size: the whole head (face, forehead and hair) scales evenly around its middle, and
+        // the neck below eases into it. A wide, gentle magnify: nearly even inside the head, so no
+        // part of the face is squeezed against the others.
         let size = value(.faceSize)
         if size != 0 {
-            let centre = CGPoint(x: centreX, y: face.bounds.midY - fh * 0.05)
-            ops.append(WarpOp(kind: .magnify(strength: 0.2 * size), center: centre,
-                              reachInside: max(fw, fh) * 0.5, reachOutside: 0, reachAlong: 0))
+            let headRadius = max(headTop - chin.y, fw) * 0.62
+            ops.append(WarpOp(kind: .magnify(strength: 0.16 * size), center: headCentre,
+                              reachInside: headRadius, reachOutside: 0, reachAlong: 0))
         }
 
         // Face width: move cheeks and jaw sideways.
@@ -106,32 +139,46 @@ enum Reshaper {
             }
         }
 
-        // Face height: chin down and hairline up (longer), or both towards the middle (shorter).
+        // Head height: the whole head gets taller or shorter evenly. The top of the head (hair and
+        // forehead together) moves up while the chin moves down, both easing out towards the
+        // middle of the face, so the forehead keeps its own height and the neck follows smoothly.
         let height = value(.faceHeight)
         if height != 0 {
-            ops.append(.pull(chin, toward: CGVector(dx: 0, dy: -1), by: height * fh * 0.07,
-                             inside: fh * 0.3, outside: fh * 0.25, along: fw * 0.45))
-            let top = CGPoint(x: centreX, y: face.bounds.maxY)
-            ops.append(.pull(top, toward: CGVector(dx: 0, dy: 1), by: height * fh * 0.06,
-                             inside: fh * 0.35, outside: fh * 0.3, along: fw * 0.55))
+            let middle = (browTop + noseBase) / 2
+            let upper = max(headTop - middle, fh * 0.3), lower = max(middle - chin.y, fh * 0.25)
+            ops.append(.pull(CGPoint(x: centreX, y: headTop), toward: CGVector(dx: 0, dy: 1), by: height * fh * 0.07,
+                             inside: upper * 0.8, outside: upper * 0.8, along: fw * 0.85))
+            ops.append(.pull(chin, toward: CGVector(dx: 0, dy: -1), by: height * fh * 0.06,
+                             inside: lower * 0.8, outside: lower * 0.8, along: fw * 0.6))
         }
 
-        // Jawline: pull the jaw corners in and up for a sharper line (or out for softer).
+        // Jawline: the jaw contour from the angle below the ear down towards the chin is pulled in
+        // and slightly up (sharper, slimmer) or out (softer). Strongest at the jaw angle, fading to
+        // nothing at the chin itself, so the chin keeps its shape (it has its own tool).
         let jaw = value(.jawline)
         if jaw != 0 {
-            let y = chin.y + fh * 0.22
-            for side in [-1, 1] as [CGFloat] {
-                ops.append(.pull(CGPoint(x: sideX(atY: y, side: side), y: y), toward: CGVector(dx: -side, dy: 0.45),
-                                 by: jaw * fw * 0.08,
-                                 inside: fw * 0.08, outside: fw * 0.1, along: fh * 0.09))
+            for (level, share) in [(0.08, 0.45), (0.17, 0.85), (0.27, 1.0), (0.36, 0.7)] as [(CGFloat, CGFloat)] {
+                let y = chin.y + fh * level
+                for side in [-1, 1] as [CGFloat] {
+                    let x = sideX(atY: y, side: side)
+                    guard abs(x - centreX) > fw * 0.14 else { continue }
+                    // A face turned down or sideways brings the nose close to the jaw: never move it.
+                    if face.nose.count > 2, face.nose.boundingBox.insetBy(dx: -fw * 0.14, dy: -fw * 0.1).contains(CGPoint(x: x, y: y)) { continue }
+                    ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0.35),
+                                     by: jaw * fw * 0.055 * share,
+                                     inside: fw * 0.07, outside: fw * 0.09, along: fh * 0.065))
+                }
             }
         }
 
-        // Chin: move the chin tip down (longer) or up (shorter).
+        // Chin: only the chin itself gets longer or shorter. The move fades out before the lower lip
+        // and stays narrow, so the lips and the jaw line keep their place.
         let chinValue = value(.chin)
         if chinValue != 0 {
-            ops.append(.pull(chin, toward: CGVector(dx: 0, dy: -1), by: chinValue * fh * 0.07,
-                             inside: fh * 0.15, outside: fh * 0.18, along: fw * 0.22))
+            let lipBottom = face.outerLips.map(\.y).min() ?? (chin.y + fh * 0.2)
+            let room = max(lipBottom - chin.y, fh * 0.1)
+            ops.append(.pull(chin, toward: CGVector(dx: 0, dy: -1), by: chinValue * fh * 0.06,
+                             inside: fh * 0.14, outside: room * 0.42, along: fw * 0.17))
         }
 
         // Double chin: lift the soft area under the jaw up towards the chin and pull its sides in
@@ -150,13 +197,14 @@ enum Reshaper {
             }
         }
 
-        // Forehead: move the hairline up (longer) or down (shorter).
+        // Forehead: only the forehead (hairline to brows) gets taller or shorter. The hairline moves
+        // with the hair above it; the move fades out before the brows, so brows, eyes and the rest
+        // of the face stay exactly where they are.
         let forehead = value(.forehead)
         if forehead != 0 {
-            let browY = ([face.leftEye, face.rightEye].flatMap { $0 }.map(\.y).max() ?? face.bounds.midY) + fh * 0.08
-            let hairline = CGPoint(x: centreX, y: max(browY + fh * 0.15, face.bounds.maxY))
-            ops.append(.pull(hairline, toward: CGVector(dx: 0, dy: 1), by: forehead * fh * 0.08,
-                             inside: (hairline.y - browY) * 0.7, outside: fh * 0.25, along: fw * 0.45))
+            let tall = hairlineY - browTop
+            ops.append(.pull(CGPoint(x: centreX, y: hairlineY), toward: CGVector(dx: 0, dy: 1), by: forehead * fh * 0.07,
+                             inside: fh * 0.35, outside: tall * 0.28, along: fw * 0.5))
         }
 
         // Eye size: magnify or shrink just the eyes.
@@ -351,23 +399,33 @@ enum Reshaper {
         // arm is: the torso length is the steadier measure there.
         let reference = max(shoulderWidth(body) ?? 0, (torsoLength ?? (shoulderWidth(body) ?? 100) / 0.8) * 0.8)
         var segments: [(CGPoint, CGPoint, Bool)] = []   // from, to, upper arm
+        // A folded arm (hand up at the face, arm bent back on itself): the moves of the upper arm and
+        // the forearm overlap and would push against each other into swirls. Both move gently then.
+        var folded: [Bool] = []
         for (s, e, w) in [(Joint.leftShoulder, Joint.leftElbow, Joint.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
             switch (j[s], j[e], j[w]) {
-            case let (sh?, el?, wr?): segments += [(sh, el, true), (el, wr, false)]
-            case let (sh?, el?, nil): segments.append((sh, el, true))
-            case let (nil, el?, wr?): segments.append((el, wr, false))
-            case let (sh?, nil, wr?): segments.append((sh, wr, true))
+            case let (sh?, el?, wr?):
+                let u = CGVector(from: el, to: sh).normalized, f = CGVector(from: el, to: wr).normalized
+                let bent = u.dx * f.dx + u.dy * f.dy > 0.5
+                segments += [(sh, el, true), (el, wr, false)]
+                folded += [bent, bent]
+            case let (sh?, el?, nil): segments.append((sh, el, true)); folded.append(false)
+            case let (nil, el?, wr?): segments.append((el, wr, false)); folded.append(false)
+            case let (sh?, nil, wr?): segments.append((sh, wr, true)); folded.append(false)
             case let (sh?, nil, nil):
                 // Only the shoulder was found (from the side, or the arm leaves the photo before the
                 // elbow): follow the upper arm down the outline as far as it is in the photo.
                 if let mask, let end = upperArmEnd(from: sh, body: body, torsoLength: torsoLength, mask: mask) {
-                    segments.append((sh, end, true))
+                    segments.append((sh, end, true)); folded.append(false)
                 }
             default: break
             }
         }
         var ops: [WarpOp] = []
-        for (p, q, upper) in segments {
+        // Fuller arms push outwards, which bends the picture more than pulling in: gentler.
+        let direction: CGFloat = v > 0 ? 0.6 : 1
+        for (segmentIndex, (p, q, upper)) in segments.enumerated() {
+            let gentle: CGFloat = (folded.indices.contains(segmentIndex) && folded[segmentIndex] ? 0.5 : 1) * direction
             let length = hypot(q.x - p.x, q.y - p.y)
             guard length > 4 else { continue }
             let along = CGVector(from: p, to: q).normalized
@@ -391,7 +449,7 @@ enum Reshaper {
                     let weight: CGFloat = found[index] == nil && !known.isEmpty ? 0.55 : 1
                     let outward = CGVector(dx: across.dx * sign, dy: across.dy * sign)
                     let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
-                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.42 * weight,
+                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.42 * weight * gentle,
                                      inside: half * 0.85, outside: half * 1.1, along: length * 0.26))
                 }
             }
@@ -724,6 +782,8 @@ extension PhotoAnalysis {
     /// photo (no face, no other people, no visible legs …) are left out.
     /// Faces large enough for make-up, eye colour and the other fine face colour tools.
     var makeupFaces: [FaceInfo] { faces.filter { $0.bounds.width >= 70 } }
+    /// Faces whose eyes can be seen (no sunglasses).
+    var openEyeFaces: [FaceInfo] { faces.filter { !$0.sunglasses } }
 
     func availableFeatures() -> Set<EditFeature> {
         var result = Set<EditFeature>()
@@ -731,9 +791,13 @@ extension PhotoAnalysis {
             switch feature {
             case .exposure, .warmth, .contrast, .saturation:
                 result.insert(feature)
-            case .smoothSkin, .brightenEyes:
+            case .smoothSkin:
                 if !faces.isEmpty { result.insert(feature) }
-            case .lipColour, .blush, .darkCircles, .blemishes:
+            case .brightenEyes:
+                if !openEyeFaces.isEmpty { result.insert(feature) }
+            case .darkCircles:
+                if makeupFaces.contains(where: { !$0.sunglasses }) { result.insert(feature) }
+            case .lipColour, .blush, .blemishes:
                 // Make-up needs a face big enough to show it (a face of a few dozen pixels only gets smudged).
                 if !makeupFaces.isEmpty { result.insert(feature) }
             case .brows:
@@ -741,7 +805,7 @@ extension PhotoAnalysis {
             case .mascara, .eyeColour:
                 // Needs an eye open enough to show the lashes and the iris.
                 if makeupFaces.contains(where: { face in
-                    [face.leftEye, face.rightEye].contains { $0.count >= 6 && $0.boundingBox.height > $0.boundingBox.width * 0.18 }
+                    !face.sunglasses && [face.leftEye, face.rightEye].contains { $0.count >= 6 && $0.boundingBox.height > $0.boundingBox.width * 0.18 }
                 }) { result.insert(feature) }
             case .whitenTeeth:
                 // Only when the mouth is open enough to show teeth.
@@ -761,7 +825,13 @@ extension PhotoAnalysis {
                 var recipe = EditRecipe.starter
                 for other in EditFeature.allCases where other.isSliderOnly { recipe[other] = FeatureSetting(enabled: true, amount: 0) }
                 recipe[feature] = FeatureSetting(enabled: true, amount: feature.range.upperBound)
-                if !Reshaper.plan(for: self, recipe: recipe).isEmpty { result.insert(feature) }
+                let plan = Reshaper.plan(for: self, recipe: recipe)
+                guard !plan.isEmpty else { continue }
+                // A body tool that would move next to nothing in this pose (shoulders or neck seen from
+                // the side, say) is left out: a slider that changes nothing visible looks broken.
+                if feature.group == .body, feature != .lengthenLegs, let body = mainBody,
+                   let scale = Reshaper.plausibleSize(of: body, in: self), plan.strongestMove < scale * 0.025 { continue }
+                result.insert(feature)
             }
         }
         return result
@@ -773,12 +843,12 @@ extension PhotoAnalysis {
         case .face, .makeup:
             switch feature {
             case .whitenTeeth: return "no teeth showing"
-            case .eyeColour, .mascara: return "eyes closed or face too small"
+            case .eyeColour, .mascara, .brightenEyes, .darkCircles: return "eyes closed or covered (sunglasses), or face too small"
             case .brows: return "brows not visible"
-            case .lipColour, .blush, .darkCircles, .blemishes: return "face too small"
+            case .lipColour, .blush, .blemishes: return "face too small"
             default: return "no face found"
             }
-        case .body: return feature == .lengthenLegs ? "legs not visible" : "body not found"
+        case .body: return feature == .lengthenLegs ? "legs not visible" : "not visible enough in this pose"
         case .background:
             switch feature {
             case .removePeople: return "no other people"

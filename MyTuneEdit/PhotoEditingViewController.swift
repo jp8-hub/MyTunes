@@ -18,6 +18,11 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let mainPersonButton = UIButton(type: .system)
     private var switches: [EditGroup: UISwitch] = [:]
+    /// A Live Photo: off (the default) = the full tune, body included, saved as a still photo;
+    /// on = it keeps moving, with face, make-up and light (body edits can't follow the movie).
+    private var keepLive = false
+    private let keepLiveSwitch = UISwitch()
+    private let liveCard = UIView()
 
     // MARK: Layout
 
@@ -119,7 +124,33 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
                                      rows.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
                                      rows.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
                                      rows.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4)])
-        let panel = UIStackView(arrangedSubviews: [status, mainPersonButton, card])
+        // Live Photos only: keep it moving, or the full tune as a still.
+        keepLiveSwitch.onTintColor = Self.blush
+        keepLiveSwitch.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.keepLive = self?.keepLiveSwitch.isOn ?? false
+            self?.render()
+        }, for: .valueChanged)
+        let liveLabel = UILabel()
+        liveLabel.text = "Keep Live"
+        liveLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        liveLabel.adjustsFontForContentSizeCategory = true
+        let liveRow = UIStackView(arrangedSubviews: [Self.tile("livephoto"), liveLabel, UIView(), keepLiveSwitch])
+        liveRow.spacing = 12
+        liveRow.alignment = .center
+        liveRow.translatesAutoresizingMaskIntoConstraints = false
+        liveCard.backgroundColor = Self.card
+        liveCard.layer.cornerRadius = 20
+        liveCard.layer.cornerCurve = .continuous
+        liveCard.layer.borderWidth = 1
+        liveCard.layer.borderColor = Self.hairline.resolvedColor(with: traitCollection).cgColor
+        liveCard.addSubview(liveRow)
+        NSLayoutConstraint.activate([liveRow.leadingAnchor.constraint(equalTo: liveCard.leadingAnchor, constant: 16),
+                                     liveRow.trailingAnchor.constraint(equalTo: liveCard.trailingAnchor, constant: -16),
+                                     liveRow.topAnchor.constraint(equalTo: liveCard.topAnchor, constant: 10),
+                                     liveRow.bottomAnchor.constraint(equalTo: liveCard.bottomAnchor, constant: -10)])
+        liveCard.isHidden = true
+        let panel = UIStackView(arrangedSubviews: [status, mainPersonButton, card, liveCard])
         panel.axis = .vertical
         panel.spacing = 12
         panel.translatesAutoresizingMaskIntoConstraints = false
@@ -161,7 +192,10 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
            let saved = try? JSONDecoder().decode(Saved.self, from: data) {
             for group in EditGroup.allCases { groups[group] = saved.groups[group.rawValue] ?? groups[group] }
             editMainPerson = saved.editMainPerson
+            keepLive = saved.keepLive ?? false
         }
+        keepLiveSwitch.isOn = keepLive
+        liveCard.isHidden = !isLive
         for (group, toggle) in switches { toggle.isOn = groups[group] ?? true }
         guard recipe != nil else {
             status.text = "Open MyTune first and edit your 3 test photos: then your tune is ready here too."
@@ -179,13 +213,14 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
     private struct Saved: Codable {
         var groups: [String: Bool]
         var editMainPerson: Bool
+        var keepLive: Bool?
     }
 
     private var currentRecipe: EditRecipe? {
         guard var r = recipe else { return nil }
         for group in EditGroup.allCases where groups[group] == false { r.setTune(group, on: false); r.setGroup(group, enabled: false) }
         // A Live Photo: only what can follow the face through the movie (the photo stays live).
-        if isLive { r = LiveTune.liveRecipe(r).recipe }
+        if isLive && keepLive { r = LiveTune.liveRecipe(r).recipe }
         return r
     }
 
@@ -204,12 +239,13 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
             spinner.stopAnimating()
             SharedStore.trace("edit: preview \(result != nil ? "ok" : "FAILED"), recognized \(result?.recognized == true)")
             guard let result else { status.text = "This photo couldn't be opened."; return }
+            SharedStore.trace("edit: people \(result.analysis.people.count), faces \(result.analysis.faces.count), body on \(result.recipe.isTuneOn(.body)), strongest shape move \(Int(Reshaper.plan(for: result.analysis, recipe: result.recipe).strongestMove)) px, keep live \(self.keepLive)")
             imageView.image = UIImage(cgImage: result.image)
-            if isLive && groups[.body] != false && self.recipe?.isGroupEnabled(.body) == true {
-                status.text = result.recognized ? "Live Photo: your face, make-up and light are tuned. Body edits work on still photos."
-                    : "Live Photo: light and colour are tuned. Body edits work on still photos."
+            if isLive && keepLive && groups[.body] != false {
+                status.text = result.recognized ? "Stays live: your face, make-up and light are tuned. Turn off Keep Live for body edits too."
+                    : "Stays live: light and colour are tuned."
             } else if result.recognized {
-                status.text = "Your tune, on you."
+                status.text = isLive ? "Your tune, on you. Saved as a still photo (turn on Keep Live to keep it moving)." : "Your tune, on you."
             } else if !result.hasPeople {
                 status.text = "Your tune: light and colour."
             } else if main {
@@ -229,11 +265,13 @@ final class PhotoEditingViewController: UIViewController, PHContentEditingContro
         }
         guard let input, let url = input.fullSizeImageURL, let recipe = currentRecipe else { completionHandler(nil); return }
         let output = PHContentEditingOutput(contentEditingInput: input)
-        let saved = Saved(groups: Dictionary(uniqueKeysWithValues: groups.map { ($0.key.rawValue, $0.value) }), editMainPerson: editMainPerson)
+        let saved = Saved(groups: Dictionary(uniqueKeysWithValues: groups.map { ($0.key.rawValue, $0.value) }), editMainPerson: editMainPerson,
+                          keepLive: keepLive)
         output.adjustmentData = PHAdjustmentData(formatIdentifier: Self.format, formatVersion: "1",
                                                  data: (try? JSONEncoder().encode(saved)) ?? Data())
         let mine = SharedStore.myFaces, notMine = SharedStore.notMyFaces, main = editMainPerson
-        if isLive {
+        SharedStore.trace("edit: saving \(isLive && keepLive ? "live" : "still"), body \(recipe.isTuneOn(.body)), recognized-mode main \(main)")
+        if isLive && keepLive {
             // A Live Photo stays live: face, make-up and light on the photo and every movie frame.
             let liveRecipe = LiveTune.liveRecipe(recipe).recipe
             DispatchQueue.global(qos: .userInitiated).async {

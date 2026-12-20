@@ -16,6 +16,8 @@ struct FaceInfo {
     /// The pupil centres (one point each, when found).
     var leftPupil: [CGPoint] = []
     var rightPupil: [CGPoint] = []
+    /// Sunglasses cover the eyes: eye colour, mascara, brighter eyes and dark circles leave this face alone.
+    var sunglasses = false
 }
 
 /// Body joints in image pixels (bottom-left origin).
@@ -152,6 +154,7 @@ struct PhotoAnalysis {
         result.faces = (faceRequest.results ?? []).compactMap { face in
             faceInfo(face, cropSize: size) { $0 }
         }
+        for i in result.faces.indices { result.faces[i].sunglasses = Self.wearsSunglasses(result.faces[i], in: cgImage) }
         result.bodies = (poseRequest.results ?? []).map { bodyInfo($0, cropSize: size) { $0 } }
 
         result.horizonAngle = horizonRequest.results?.first.map { Double($0.angle) }
@@ -368,6 +371,21 @@ extension PhotoAnalysis {
     /// The same analysis for a copy of the photo scaled by `factor`: used for the fast,
     /// smaller preview while a slider is being dragged.
     /// A face with every point moved by `t`.
+    /// Sunglasses over the eyes, from Vision's image classifier on the band around the eyes
+    /// (sunglasses score 0.8–0.95 there, bare eyes and clear glasses below 0.05).
+    static func wearsSunglasses(_ face: FaceInfo, in cgImage: CGImage) -> Bool {
+        let b = face.bounds
+        guard b.width >= 40 else { return false }
+        let H = CGFloat(cgImage.height)
+        let band = CGRect(x: b.minX - b.width * 0.1, y: b.minY + b.height * 0.35, width: b.width * 1.2, height: b.height * 0.6)
+        let flipped = CGRect(x: band.minX, y: H - band.maxY, width: band.width, height: band.height)
+            .intersection(CGRect(x: 0, y: 0, width: CGFloat(cgImage.width), height: H)).integral
+        guard flipped.width >= 20, let crop = cgImage.cropping(to: flipped) else { return false }
+        let request = VNClassifyImageRequest()
+        try? VNImageRequestHandler(cgImage: crop).perform([request])
+        return (request.results ?? []).contains { $0.identifier == "sunglasses" && $0.confidence > 0.35 }
+    }
+
     static func moved(_ face: FaceInfo, by t: CGAffineTransform) -> FaceInfo {
         func points(_ list: [CGPoint]) -> [CGPoint] { list.map { $0.applying(t) } }
         var f = face

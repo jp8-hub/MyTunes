@@ -52,8 +52,9 @@ enum OneStep {
             let hasPeople = !analysis.faces.isEmpty || !analysis.bodies.isEmpty
             if let me, let person = analysis.personIndex(of: faces[me].0), analysis.people.count > 1 {
                 analysis = analysis.focused(on: person)
-            } else if me == nil && !editMainPerson {
-                // Not recognized: nobody's face or body is changed.
+            } else if me == nil && !editMainPerson && (analysis.people.count > 1 || faces.count > 1) {
+                // Several people and none of them is surely the user: nobody's face or body is changed.
+                // (One person alone in a photo the user chose to tune: that is them, so it gets the full tune.)
                 analysis = analysis.focused(onPeople: [])
             } else if analysis.people.count > 1, let main = analysis.mainIndex {
                 analysis = analysis.focused(on: main)
@@ -73,7 +74,8 @@ enum OneStep {
             let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
             guard let out = PhotoEditor.context.createCGImage(edited, from: full.extent, format: .RGBA8,
                                                               colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
-            return Result(image: out, recipe: tuned, recognized: me != nil, hasPeople: hasPeople, analysis: analysis, preview: preview)
+            let alone = analysis.people.count <= 1 && faces.count <= 1
+            return Result(image: out, recipe: tuned, recognized: me != nil || (alone && hasPeople), hasPeople: hasPeople, analysis: analysis, preview: preview)
         }
     }
 

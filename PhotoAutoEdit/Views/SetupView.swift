@@ -66,7 +66,8 @@ struct SetupView: View {
             guard let item else { return }
             isLoading = true
             // Each new test photo starts from the choices made on the previous one.
-            let startRecipe = finished.last ?? .starter
+            // A redo starts clean, at 0: nothing from the old tune is carried over.
+            let startRecipe = finished.last ?? (store.isRedoingSetup ? .neutral : .starter)
             Task {
                 session = await EditSession.load(from: item, recipe: startRecipe)
                 isLoading = false
