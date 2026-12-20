@@ -49,6 +49,12 @@ enum OneStep {
             }
             let votes = FaceMatch.me(faces.map { FaceMatch.Face(photo: 0, signature: $0.1) }, mine: mine, notMine: notMine)
             let me = faces.indices.first { votes[$0] == .sure }
+            if Bundle.main.bundleIdentifier?.hasSuffix(".edit") == true || Bundle.main.bundleIdentifier?.hasSuffix(".share") == true {
+                // Numbers only: how many faces, saved prints, and how close the nearest one is.
+                let nearest = faces.map { f in mine.map { f.1.distance(to: $0) }.min() ?? -1 }
+                SharedStore.trace("match: faces \(faces.count) of \(analysis.faces.count), saved prints \(mine.count)/\(notMine.count), nearest " +
+                                  nearest.map { String(format: "%.3f", $0) }.joined(separator: " ") + ", votes " + votes.map { "\($0)" }.joined(separator: " "))
+            }
             let hasPeople = !analysis.faces.isEmpty || !analysis.bodies.isEmpty
             if let me, let person = analysis.personIndex(of: faces[me].0), analysis.people.count > 1 {
                 analysis = analysis.focused(on: person)

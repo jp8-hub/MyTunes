@@ -354,11 +354,15 @@ struct TuneCard: View {
         .background {
             ZStack {
                 Self.card
-                RadialGradient(colors: [Theme.blush.opacity(0.55), .clear], center: .topTrailing,
-                               startRadius: 0, endRadius: 260)
+                // The glows are larger than the card, so while they drift their edges never show
+                // inside it (a straight edge moving through the card looked like a dark square).
+                RadialGradient(colors: [Theme.blush.opacity(0.55), Theme.blush.opacity(0.18), Theme.blush.opacity(0)], center: .topTrailing,
+                               startRadius: 0, endRadius: 340)
+                    .padding(-80)
                     .offset(x: drift ? -18 : 8, y: drift ? 14 : -6)
-                RadialGradient(colors: [Self.wine.opacity(0.7), .clear], center: .bottomLeading,
-                               startRadius: 0, endRadius: 240)
+                RadialGradient(colors: [Self.wine.opacity(0.7), Self.wine.opacity(0.22), Self.wine.opacity(0)], center: .bottomLeading,
+                               startRadius: 0, endRadius: 320)
+                    .padding(-80)
                     .offset(x: drift ? 12 : -6, y: drift ? -10 : 6)
             }
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))

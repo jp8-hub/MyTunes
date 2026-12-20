@@ -96,7 +96,9 @@ enum LiveExport {
     /// on every movie frame (face followed frame by frame). `still` is the edited still, upright.
     static func saveEdited(_ input: PHContentEditingInput, still: OneStep.Result, recipe: EditRecipe,
                            to output: PHContentEditingOutput, completion: @escaping (Bool) -> Void) {
-        guard let context = PHLivePhotoEditingContext(livePhotoEditingInput: input) else { completion(false); return }
+        guard let context = PHLivePhotoEditingContext(livePhotoEditingInput: input) else {
+            SharedStore.trace("live: no editing context"); completion(false); return
+        }
         let orientation = context.orientation
         let live = LiveTune.liveRecipe(recipe).recipe
         let stillImage = CIImage(cgImage: still.image)
@@ -133,7 +135,11 @@ enum LiveExport {
             return back.transformed(by: CGAffineTransform(translationX: raw.extent.minX - back.extent.minX, y: raw.extent.minY - back.extent.minY))
         }
         context.saveLivePhoto(to: output, options: nil) { ok, error in
-            if let error { Diag.error("save edited Live Photo", error) }
+            if let error {
+                Diag.error("save edited Live Photo", error)
+                let ns = error as NSError
+                SharedStore.trace("live: save failed, \(ns.domain) \(ns.code)")
+            }
             completion(ok)
         }
     }

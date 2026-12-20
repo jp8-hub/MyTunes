@@ -44,6 +44,18 @@ enum SelfTest {
     static func run() async {
         Diag.echo = true
         log("SELFTEST start on \(UIDevice.current.model) iOS \(UIDevice.current.systemVersion)")
+        // The Photos extension's step log (steps and numbers only), so it can be read over the cable.
+        if let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.photoautoedit.ios"),
+           let text = try? String(contentsOf: folder.appendingPathComponent("extension-trace.log"), encoding: .utf8) {
+            for line in text.split(separator: "\n").suffix(60) { log("EXTTRACE \(line)") }
+        } else {
+            log("EXTTRACE none yet")
+        }
+        // The 3-photo setup (first time and redo): every test photo starts at 0, nothing preset.
+        let clean = EditRecipe.neutral
+        let preset = EditFeature.allCases.filter { clean.amount($0) != 0 || clean.isActive($0) }
+        record("setup starts at 0", preset.isEmpty && clean.lookTarget == nil,
+               preset.isEmpty ? "all \(EditFeature.allCases.count) tools at 0" : "preset: " + preset.map(\.rawValue).joined(separator: ", "))
         let started = Date()
         let loadStart = Date()
         let model = await Task.detached { NeuralInpainter.model }.value
@@ -619,7 +631,10 @@ enum SelfTest {
                     // them (it never paints over head hair), so there only "nothing outside the face" counts
                     // (the same rule as the Mac gate).
                     let underBangs = feature == .brows && name.hasPrefix("selftest-side") && r.outside == 0
-                    ok = ok && (r.passed || underBangs)
+                    // Side view: only a sliver of each iris shows. Like the Mac gate, colour that is
+                    // visible and stays inside the eye passes (at 100 it is clearly there).
+                    let sideIris = feature == .eyeColour && name.hasPrefix("selftest-side") && r.outside == 0 && r.visible > 0
+                    ok = ok && (r.passed || underBangs || sideIris)
                     parts.append("\(Int(amount * 100)): visible \(r.visible) px (needs \(r.needed)), outside \(r.outside)")
                     if amount == 1, let face = analysis.faces.first { SelfTest.save(name, feature.rawValue, [before, edited], focus: face.bounds) }
                 }

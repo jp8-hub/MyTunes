@@ -82,14 +82,16 @@ enum PersonLayer {
             .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: gapRadius])
             .cropped(to: extent)
         // Never someone else: an arm around the user, or a friend standing close, stays exactly as it was.
-        var gaps = closed
+        // Only where the person was before (an armpit they leave): a real slit of background
+        // between arm and body stays background and never moves.
+        var gaps = closed.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: mask]).cropped(to: extent)
         if let others {
             let sized = others.transformed(by: CGAffineTransform(translationX: -others.extent.minX, y: -others.extent.minY))
                 .transformed(by: CGAffineTransform(scaleX: extent.width / max(others.extent.width, 1), y: extent.height / max(others.extent.height, 1)))
             let away = sized.transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
                 .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.004)])
                 .applyingFilter("CIColorInvert").cropped(to: extent)
-            gaps = closed.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: away]).cropped(to: extent)
+            gaps = gaps.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: away]).cropped(to: extent)
         }
         let keep = gaps.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: movedMask]).cropped(to: extent)
         let layered = movedPerson.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
