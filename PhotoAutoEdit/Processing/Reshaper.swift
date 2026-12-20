@@ -789,7 +789,7 @@ extension PhotoAnalysis {
         var result = Set<EditFeature>()
         for feature in EditFeature.allCases {
             switch feature {
-            case .exposure, .warmth, .contrast, .saturation:
+            case .exposure, .warmth, .contrast, .saturation, .highlights, .shadows, .sharpness, .vignette:
                 result.insert(feature)
             case .smoothSkin:
                 if !faces.isEmpty { result.insert(feature) }

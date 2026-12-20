@@ -43,6 +43,9 @@ struct PhotoAutoEditApp: App {
                 Haptics.prepare()
                 if args.contains("-autosave-prepare") { await SelfTest.prepareKillTest() }
                 if args.contains("-autosave-check") { SelfTest.checkKillTest(); exit(0) }
+                #if DEBUG
+                if args.contains("-make-test-album") { await TestAlbum.make() }
+                #endif
                 #if DEBUG && targetEnvironment(simulator)
                 // `-demo-home` (simulator only): a sample tune, to look at the start page.
                 if args.contains("-demo-home"), store.profile == nil {

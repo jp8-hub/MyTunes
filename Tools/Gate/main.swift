@@ -378,6 +378,76 @@ func checkOthers(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -
 }
 checkStraighten()
 
+/// Highlights, shadows, sharpness, vignette: each visibly changes the photo, in the right place
+/// and the right way, and none of them throws the photo off (no blown-out or crushed look).
+func checkTones(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String {
+    let base = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0))
+    let e = base.extent
+    let centre = CGRect(x: e.midX - e.width * 0.15, y: e.midY - e.height * 0.15, width: e.width * 0.3, height: e.height * 0.3)
+    let corners = [CGRect(x: e.minX, y: e.minY, width: e.width * 0.12, height: e.height * 0.12),
+                   CGRect(x: e.maxX - e.width * 0.12, y: e.maxY - e.height * 0.12, width: e.width * 0.12, height: e.height * 0.12)]
+    var parts: [String] = []
+    for (f, v) in [(EditFeature.highlights, -1.0), (.highlights, 1), (.shadows, 1), (.shadows, -1), (.sharpness, 1), (.vignette, 1), (.vignette, -1)] {
+        let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(f, v))
+        let all = meanDiff(base, edited, e)
+        checks += 1
+        var ok = all >= 0.6 && all <= 45
+        if f == .sharpness { ok = all >= 0.6 && texture(edited, e) > texture(base, e) * 1.1 }
+        if f == .vignette {
+            let c = meanDiff(base, edited, centre), k = corners.map { meanDiff(base, edited, $0) }.reduce(0, +) / 2
+            ok = ok && k > max(1.5, c * 4)
+            parts.append(String(format: "%@ %+.0f centre %.1f corners %.1f", f.rawValue, v * 100, c, k))
+        } else {
+            parts.append(String(format: "%@ %+.0f %.1f", f.rawValue, v * 100, all))
+        }
+        if !ok { failures.append(String(format: "%@ %@ %+.0f: change %.2f (needs visible, not wild)", name, f.rawValue, v * 100, all)) }
+    }
+    return "tones " + parts.joined(separator: ", ")
+}
+
+/// Finger liquify: a push from inside the person's outline moves them there, the background away
+/// from them stays exactly as it was, and a push that starts on the background changes nothing.
+func checkLiquify(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard let mask = analysis.personBitmap else { return nil }
+    let size = analysis.size
+    // A point just inside the person's left outline, half-way down their outline box.
+    var box = CGRect.null
+    for y in stride(from: 0, to: mask.height, by: 4) { for x in stride(from: 0, to: mask.width, by: 4) where mask.pixels[y * mask.width + x] > 127 {
+        box = box.union(CGRect(x: x, y: y, width: 1, height: 1)) } }
+    guard !box.isNull else { return nil }
+    let row = Int(box.midY)
+    var edgeX: Int?
+    for x in Int(box.minX)..<Int(box.maxX) where mask.pixels[row * mask.width + x] > 127 { edgeX = x; break }
+    guard let edgeX else { return nil }
+    let long = max(size.width, size.height)
+    let px = CGFloat(edgeX) / CGFloat(mask.width) * size.width + long * 0.02
+    let py = (1 - CGFloat(row) / CGFloat(mask.height)) * size.height
+    let from = CGPoint(x: px / size.width, y: py / size.height)
+    let to = CGPoint(x: (px - long * 0.03) / size.width, y: from.y)
+    let push = LiquifyPush(from: from, to: to, radius: 0.05)
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis)
+    let base = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), cleanPlate: plate)
+    PersonLayer.lastMovedMask = nil
+    let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), pushes: [push], cleanPlate: plate)
+    let sx = source.extent.width / size.width, sy = source.extent.height / size.height
+    let r = long * 0.06
+    let local = CGRect(x: (px - r) * sx, y: (py - r) * sy, width: 2 * r * sx, height: 2 * r * sy)
+    let moved = meanDiff(base, edited, local)
+    checks += 2
+    if moved < 1.0 { failures.append(String(format: "%@ liquify: push changes nothing (%.2f)", name, moved)) }
+    let touched = untouchedBackground(base, edited, mask: mask, moved: PersonLayer.lastMovedMask)
+    if touched > 0 { failures.append("\(name) liquify: \(touched) background pixels away from the person changed") }
+    // A push that starts on the background (far corner) does nothing.
+    var corner = CGPoint(x: 0.03, y: 0.03)
+    if mask.contains(CGPoint(x: corner.x * size.width, y: corner.y * size.height)) { corner = CGPoint(x: 0.97, y: 0.97) }
+    let off = LiquifyPush(from: corner, to: CGPoint(x: corner.x + 0.03, y: corner.y), radius: 0.05)
+    let none = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), pushes: [off], cleanPlate: plate)
+    let offChange = meanDiff(base, none, base.extent)
+    checks += 1
+    if offChange > 0.01 { failures.append(String(format: "%@ liquify on background changed the photo (%.3f)", name, offChange)) }
+    return String(format: "liquify moved %.1f, bg %d px", moved, touched)
+}
+
 for path in CommandLine.arguments.dropFirst() where path != "-v" {
     let name = (path as NSString).lastPathComponent
     guard let loaded = CIImage(contentsOf: URL(fileURLWithPath: path), options: [.applyOrientationProperty: true]) else {
@@ -393,6 +463,8 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     if let skinLine = checkSkin(name, source, analysis) { extras.append(skinLine) }
     if let headLine = checkHead(name, source, analysis) { extras.append(headLine) }
     if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
+    extras.append(checkTones(name, source, analysis))
+    if let liq = checkLiquify(name, source, analysis) { extras.append(liq) }
     // A hard shadow across the photo (as on a sunny day): every face and body tool must still work.
     if name == "selftest-portrait.jpg" || name == "selftest-sit-bench.jpg" {
         let e = source.extent

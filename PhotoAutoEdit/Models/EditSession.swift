@@ -103,10 +103,29 @@ final class EditSession: ObservableObject, Identifiable {
     @Published private(set) var strokes: [BrushStroke] = [] { didSet { recordChange() } }
     /// Areas painted with the smoothing brush (eraser strokes take smoothing away again).
     @Published private(set) var smoothStrokes: [BrushStroke] = [] { didSet { recordChange(); scheduleRender() } }
+    /// Finger liquify pushes, in order (on the person only).
+    @Published private(set) var pushes: [LiquifyPush] = [] { didSet { recordChange(); scheduleRender() } }
     /// The part of the photo to keep, or nil for the whole photo.
     @Published var crop: CropSettings = CropSettings() { didSet { recordChange() } }
     /// The recipe the photo started with, after MyTune was applied. Used to spot what the user changed.
     @Published private(set) var autoRecipe: EditRecipe?
+    /// How strongly MyTune's own edits are applied: 1 = as learned, 0 = none of them.
+    @Published private(set) var tuneStrength: Double = 1
+
+    /// Turns all of MyTune's edits up or down together. Sliders the user moved by hand keep their value.
+    func setTuneStrength(_ strength: Double) {
+        guard let auto = autoRecipe else { return }
+        let k = min(max(strength, 0), 1)
+        var r = recipe
+        for f in EditFeature.allCases where !f.isSwitchOnly && auto.isActive(f) {
+            let now = auto[f].amount * tuneStrength
+            guard abs(r[f].amount - now) < 0.006 else { continue }
+            r[f].amount = auto[f].amount * k
+        }
+        tuneStrength = k
+        if r != recipe { recipe = r }
+    }
+
     /// A short note on what MyTune did to this photo, such as "dark photo, so +65 brightness".
     @Published private(set) var appliedNote: String?
     @Published private(set) var canUndo = false
@@ -117,6 +136,7 @@ final class EditSession: ObservableObject, Identifiable {
         var recipe: EditRecipe
         var strokes: [BrushStroke]
         var smoothStrokes: [BrushStroke]
+        var pushes: [LiquifyPush] = []
         var crop: CropSettings
     }
     private var history: [Snapshot] = []
@@ -161,6 +181,7 @@ final class EditSession: ObservableObject, Identifiable {
         if let restoring {
             strokes = restoring.strokes
             smoothStrokes = restoring.smoothStrokes
+            pushes = restoring.pushes ?? []
             crop = restoring.crop
         }
         previewSource = CIImage(image: image.resized(maxSide: 1600)) ?? CIImage()
@@ -250,8 +271,17 @@ final class EditSession: ObservableObject, Identifiable {
         Autosave.clear()
     }
 
-    private var autosaveState: Autosave.State {
-        Autosave.State(recipe: recipe, autoRecipe: autoRecipe, strokes: strokes, smoothStrokes: smoothStrokes, crop: crop,
+    /// This photo's place in "Recently edited" (kept when it is opened again from there).
+    var recentID = UUID()
+
+    /// Saved to Photos: keep it in "Recently edited", with every edit, so it can be opened again.
+    func rememberAsRecent(done: (() -> Void)? = nil) {
+        guard !isAnalyzing, let shown = preview else { return }
+        RecentEdits.add(id: recentID, original: original, edited: shown, state: autosaveState, done: done)
+    }
+
+    var autosaveState: Autosave.State {
+        Autosave.State(recipe: recipe, autoRecipe: autoRecipe, strokes: strokes, smoothStrokes: smoothStrokes, pushes: pushes, crop: crop,
                        focusCentres: focusCentres, selectedPerson: selectedPerson, isAutoEdit: isAutoEdit)
     }
 
@@ -288,6 +318,7 @@ final class EditSession: ObservableObject, Identifiable {
         var out = LiveTune.liveRecipe(recipe).leftOut.map(\.title)
         if !strokes.isEmpty { out.append("Erase brush") }
         if !smoothStrokes.isEmpty { out.append("Smooth brush") }
+        if !pushes.isEmpty { out.append("Liquify") }
         if crop.isCropped { out.append("Crop") }
         return out
     }
@@ -320,7 +351,7 @@ final class EditSession: ObservableObject, Identifiable {
 
     // MARK: Undo and redo
 
-    private var snapshot: Snapshot { Snapshot(recipe: recipe, strokes: strokes, smoothStrokes: smoothStrokes, crop: crop) }
+    private var snapshot: Snapshot { Snapshot(recipe: recipe, strokes: strokes, smoothStrokes: smoothStrokes, pushes: pushes, crop: crop) }
 
     /// Called on every change. Waits until the user pauses, so one slider drag is one undo step.
     private func recordChange() {
@@ -374,6 +405,7 @@ final class EditSession: ObservableObject, Identifiable {
         recipe = state.recipe
         strokes = state.strokes
         smoothStrokes = state.smoothStrokes
+        pushes = state.pushes
         crop = state.crop
         isRestoring = false
         if strokesChanged { scheduleErase() }
@@ -465,6 +497,20 @@ final class EditSession: ObservableObject, Identifiable {
         tapWhenDone = true
         smoothStrokes.append(stroke)
     }
+
+    // MARK: Liquify
+
+    /// A person's outline was found: liquify can work (it only ever moves the person).
+    var hasPerson: Bool { analysis?.personBitmap != nil }
+
+    func addPush(_ push: LiquifyPush) {
+        workLabel = "Shaping…"
+        pushes.append(push)
+    }
+
+    func undoPush() { if !pushes.isEmpty { pushes.removeLast() } }
+
+    func clearPushes() { if !pushes.isEmpty { pushes.removeAll() } }
 
     func undoSmoothStroke() { if !smoothStrokes.isEmpty { smoothStrokes.removeLast() } }
 
@@ -646,11 +692,11 @@ final class EditSession: ObservableObject, Identifiable {
         if isDrafting { draftPending = true; return }
         isDrafting = true
         isRendering = true
-        let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate
+        let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
         Task {
             let image = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth, cleanPlate: plate))
+                    PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate))
                 }
             }.value
             // Never cover a sharp picture of the same or a newer state with a draft.
@@ -669,10 +715,10 @@ final class EditSession: ObservableObject, Identifiable {
 
     private func renderSharp(generation wanted: Int) async {
         guard let analysis else { return }
-        let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes, plate = cleanPlate
+        let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
         let (image, limited) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool) in
             autoreleasepool {
-                let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth, cleanPlate: plate))
+                let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate))
                 return (image, Warper.lastLimited)
             }
         }.value
@@ -698,7 +744,7 @@ final class EditSession: ObservableObject, Identifiable {
     }
 
     func renderFullSizeImage() async -> CGImage? {
-        let recipe = recipe, crop = crop, smooth = smoothStrokes
+        let recipe = recipe, crop = crop, smooth = smoothStrokes, pushes = pushes
         guard let analysis, let source = CIImage(image: original) else { return nil }
         let preview = previewSource, erased = erasedSource, plate = cleanPlate
         return await Task.detached(priority: .userInitiated) { () -> CGImage? in
@@ -709,7 +755,7 @@ final class EditSession: ObservableObject, Identifiable {
                 let full = analysis.scaled(by: factor)
                 var photo = base
                 if let erased { photo = PhotoEditor.upscaledErase(original: base, preview: preview, erased: erased) }
-                let edited = PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth, cleanPlate: plate)
+                let edited = PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate)
                 let out = crop.apply(to: edited)
                 return PhotoEditor.context.createCGImage(out, from: out.extent, format: .RGBA8,
                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3))

@@ -56,6 +56,15 @@ enum SelfTest {
         let preset = EditFeature.allCases.filter { clean.amount($0) != 0 || clean.isActive($0) }
         record("setup starts at 0", preset.isEmpty && clean.lookTarget == nil,
                preset.isEmpty ? "all \(EditFeature.allCases.count) tools at 0" : "preset: " + preset.map(\.rawValue).joined(separator: ", "))
+        // Share pictures: the whole photo in a true 4:5 / 9:16 frame, before/after twice the photo.
+        if let url = Bundle.main.url(forResource: "selftest-portrait", withExtension: "jpg"), let photo = UIImage(contentsOfFile: url.path) {
+            let post = SharePictures.framed(photo, aspect: 4.0 / 5.0), story = SharePictures.framed(photo, aspect: 9.0 / 16.0)
+            let pair = SharePictures.beforeAfter(original: photo, edited: photo)
+            let ok = abs(post.size.width / post.size.height - 0.8) < 0.01 && abs(story.size.width / story.size.height - 0.5625) < 0.01
+                && pair.size.height > pair.size.width * 0.9
+            record("share pictures 4:5, 9:16, before/after", ok,
+                   "post \(Int(post.size.width))x\(Int(post.size.height)), story \(Int(story.size.width))x\(Int(story.size.height)), pair \(Int(pair.size.width))x\(Int(pair.size.height))")
+        }
         let started = Date()
         let loadStart = Date()
         let model = await Task.detached { NeuralInpainter.model }.value
@@ -945,3 +954,42 @@ extension WarpPlan {
         }.max() ?? 0
     }
 }
+
+#if DEBUG
+import Photos
+
+/// `-make-test-album` (test build only): puts the bundled free test photos (Wikimedia Commons,
+/// credited above) into a "Testphotos" album, so they are easy to pick in the app and to try in the
+/// Photos app. It only adds: it never reads or lists the user's own photos. Done once.
+enum TestAlbum {
+    static func make() async {
+        let doneKey = "testAlbumMade.v1"
+        if UserDefaults.standard.bool(forKey: doneKey) { print("TESTALBUM already made"); return }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard status == .authorized || status == .limited else { print("TESTALBUM no permission \(status.rawValue)"); return }
+        let names = ["selftest-portrait.jpg", "selftest-beach.jpg", "selftest-group.jpg", "selftest-side.jpg",
+                     "selftest-sit-bench.jpg", "selftest-sit-crossed.jpg", "selftest-sit-floor.jpg", "selftest-sit-floor2.jpg",
+                     "selftest-sit-perch.jpg", "selftest-sunglasses.jpg", "selftest-sunglasses-pair.jpg"]
+        let urls = names.compactMap { name -> URL? in
+            let parts = name.split(separator: ".")
+            return Bundle.main.url(forResource: String(parts[0]), withExtension: String(parts[1]))
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let album = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: "Testphotos")
+                var placeholders: [PHObjectPlaceholder] = []
+                for url in urls {
+                    if let p = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)?.placeholderForCreatedAsset {
+                        placeholders.append(p)
+                    }
+                }
+                album.addAssets(placeholders as NSArray)
+            }
+            UserDefaults.standard.set(true, forKey: doneKey)
+            print("TESTALBUM made with \(urls.count) photos")
+        } catch {
+            print("TESTALBUM failed \(error.localizedDescription)")
+        }
+    }
+}
+#endif

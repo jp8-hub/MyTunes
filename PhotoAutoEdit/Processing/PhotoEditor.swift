@@ -181,7 +181,7 @@ enum PhotoEditor {
 
     /// Applies every edit except erasing (see `erase`).
     static func render(_ source: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe,
-                       smoothStrokes: [BrushStroke] = [], cleanPlate: CIImage? = nil) -> CIImage {
+                       smoothStrokes: [BrushStroke] = [], pushes: [LiquifyPush] = [], cleanPlate: CIImage? = nil) -> CIImage {
         let extent = source.extent
         var image = source
 
@@ -214,7 +214,10 @@ enum PhotoEditor {
         }
 
         // 3. Shape: real liquify moves on the face and body outline.
-        let plan = Reshaper.plan(for: analysis, recipe: recipe)
+        // The finger liquify pushes join the shape moves (on the person only).
+        let pushOps = pushes.compactMap { $0.op(size: analysis.size, mask: analysis.personBitmap) }
+        var plan = Reshaper.plan(for: analysis, recipe: recipe)
+        plan.ops += pushOps
         if !plan.isEmpty, var plate = cleanPlate, plan.mask != nil {
             // The person as their own layer over the untouched background (see PersonLayer).
             // "Longer legs" moves the feet over the floor: it keeps its own checked method.
@@ -229,7 +232,8 @@ enum PhotoEditor {
                 plate = plate.clampedToExtent().applyingGaussianBlur(sigma: Double(max(extent.width, extent.height)) * 0.01 * blur).cropped(to: extent)
             }
             Warper.lastLimited = false
-            let shapes = Reshaper.plan(for: analysis, recipe: shapeRecipe)
+            var shapes = Reshaper.plan(for: analysis, recipe: shapeRecipe)
+            shapes.ops += pushOps
             if let mask = shapes.mask, !shapes.isEmpty {
                 image = PersonLayer.apply(shapes, to: image.cropped(to: extent), plate: plate, mask: mask, others: analysis.otherPeopleMask)
             }
@@ -784,7 +788,66 @@ enum PhotoEditor {
                 ])
                 .applyingFilter("CISRGBToneCurveToLinear")
         }
+        image = applyTones(to: image.cropped(to: input.extent), recipe: recipe)
         return image.cropped(to: input.extent)
+    }
+
+    /// Highlights, shadows, sharpness and vignette. Sizes follow the photo, so a 12 MP photo and its
+    /// small preview look the same.
+    static func applyTones(to input: CIImage, recipe: EditRecipe) -> CIImage {
+        var image = input
+        let extent = input.extent
+        let side = Double(min(extent.width, extent.height))
+        let highlights = recipe.amount(.highlights), shadows = recipe.amount(.shadows)
+        if highlights < 0 || shadows > 0 {
+            // Local tone mapping: lifts the shadows / calms the highlights by area, keeping detail.
+            image = image.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                "inputShadowAmount": max(0, min(1, shadows * 0.75)),
+                "inputHighlightAmount": 1 + min(0, highlights) * 0.85,
+                kCIInputRadiusKey: max(2, side * 0.01)
+            ]).cropped(to: extent)
+        }
+        if highlights > 0 || shadows < 0 {
+            // The other way round, gently: a curve on brightness only (colours keep their mix).
+            let h = CGFloat(max(0, highlights)), d = CGFloat(max(0, -shadows))
+            let curved = image.applyingFilter("CILinearToSRGBToneCurve")
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.25 - 0.1 * d),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.5 - 0.05 * d + 0.02 * h),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.75 + 0.08 * h),
+                    "inputPoint4": CIVector(x: 1, y: 1)
+                ])
+                .applyingFilter("CISRGBToneCurveToLinear")
+            // Keep the colour of the original, take the new brightness.
+            image = curved.applyingFilter("CILuminosityBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+                .cropped(to: extent)
+        }
+        let sharpness = recipe.amount(.sharpness)
+        if sharpness > 0 {
+            image = image.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: max(1, side * 0.0016),
+                kCIInputIntensityKey: 0.9 * sharpness
+            ]).cropped(to: extent)
+        }
+        let vignette = recipe.amount(.vignette)
+        if vignette != 0 {
+            // A soft oval from the middle out: the edges get darker (or lighter) by up to about
+            // 1.1 stops in the corners, the middle stays as it is.
+            let halfDiagonal = hypot(extent.width, extent.height) / 2
+            let ring = CIFilter(name: "CIRadialGradient", parameters: [
+                kCIInputCenterKey: CIVector(x: extent.midX, y: extent.midY),
+                "inputRadius0": halfDiagonal * 0.42,
+                "inputRadius1": halfDiagonal * 1.0,
+                "inputColor0": CIColor(red: 0, green: 0, blue: 0),
+                "inputColor1": CIColor(red: 1, green: 1, blue: 1)
+            ])!.outputImage!.cropped(to: extent)
+            let shifted = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: vignette > 0 ? -1.1 * vignette : -0.6 * vignette])
+            image = shifted.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: ring
+            ]).cropped(to: extent)
+        }
+        return image
     }
 
     // MARK: Helpers

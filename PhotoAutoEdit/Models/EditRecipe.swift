@@ -41,7 +41,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     // Body
     case shoulders, arms, upperArms, waist, hips, legWidth, lengthenLegs
     // Background / whole picture
-    case exposure, warmth, contrast, saturation, blurBackground, straighten, removePeople
+    case exposure, warmth, contrast, saturation, highlights, shadows, sharpness, vignette, blurBackground, straighten, removePeople
 
     var id: String { rawValue }
 
@@ -91,6 +91,10 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .warmth: return "thermometer.sun"
         case .contrast: return "circle.lefthalf.filled"
         case .saturation: return "drop"
+        case .highlights: return "sun.max.trianglebadge.exclamationmark"
+        case .shadows: return "moon.haze"
+        case .sharpness: return "triangle.lefthalf.filled"
+        case .vignette: return "circle.dashed.inset.filled"
         case .blurBackground: return "camera.aperture"
         case .straighten: return "level"
         case .removePeople: return "person.crop.circle.badge.xmark"
@@ -132,6 +136,10 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .warmth: return "Warmth"
         case .contrast: return "Contrast"
         case .saturation: return "Colour"
+        case .highlights: return "Highlights"
+        case .shadows: return "Shadows"
+        case .sharpness: return "Sharpness"
+        case .vignette: return "Vignette"
         case .blurBackground: return "Blur background"
         case .straighten: return "Straighten horizon"
         case .removePeople: return "Erase other people"
@@ -153,6 +161,9 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .warmth: return ("cooler", "warmer")
         case .contrast: return ("softer", "punchier")
         case .saturation: return ("muted", "vivid")
+        case .highlights: return ("calmer", "brighter")
+        case .shadows: return ("deeper", "lifted")
+        case .vignette: return ("lighter edges", "darker edges")
         default: return nil
         }
     }

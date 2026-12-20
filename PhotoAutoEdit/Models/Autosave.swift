@@ -9,6 +9,7 @@ enum Autosave {
         var autoRecipe: EditRecipe?
         var strokes: [BrushStroke]
         var smoothStrokes: [BrushStroke]
+        var pushes: [LiquifyPush]? = nil
         var crop: CropSettings
         var focusCentres: [CGPoint]?
         var selectedPerson: Int?

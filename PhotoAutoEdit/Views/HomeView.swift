@@ -18,11 +18,86 @@ struct HomeView: View {
     @AppStorage("photosGuideCardHidden.v1") private var guideCardHidden = false
     /// The guide opens by itself once, the first time the start page shows a tune.
     @AppStorage("photosGuideShown.v1") private var guideShown = false
+    /// The first photo was saved: only then the Photos-app guide comes (never over the "tune ready" moment).
+    @AppStorage("savedOnce.v1") private var savedOnce = false
 
     /// Several photos to edit at once.
     struct BatchJob: Hashable {
         let id = UUID()
         let items: [PhotosPickerItem]
+    }
+
+    /// Once, after the first photo was saved and the user is back home: how to use MyTune from the
+    /// Photos app. Never right after setup, so it doesn't cover the "your tune is ready" moment.
+    private func offerPhotosGuide() async {
+        guard store.profile != nil, savedOnce, !guideShown, !SelfTest.isRequested,
+              !ProcessInfo.processInfo.arguments.contains("-demo-editor") else { return }
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        guard session == nil, !askToRecover else { return }
+        guideShown = true
+        showPhotosGuide = true
+    }
+
+    /// "Recently edited": the last saved photos, newest first.
+    @State private var recent: [RecentEdits.Entry] = []
+
+    private func loadRecent() {
+        #if DEBUG
+        // Screenshots in the simulator: three bundled test photos as recently edited.
+        if ProcessInfo.processInfo.arguments.contains("-demo-recent"), RecentEdits.list().isEmpty {
+            for name in ["selftest-portrait", "selftest-beach", "selftest-sit-bench"] {
+                guard let url = Bundle.main.url(forResource: name, withExtension: "jpg"),
+                      let image = UIImage(contentsOfFile: url.path) else { continue }
+                let state = Autosave.State(recipe: .neutral, autoRecipe: nil, strokes: [], smoothStrokes: [], pushes: nil,
+                                           crop: CropSettings(), focusCentres: nil, selectedPerson: nil, isAutoEdit: false)
+                RecentEdits.add(id: UUID(), original: image, edited: image, state: state)
+            }
+            RecentEdits.flush()
+        }
+        #endif
+        recent = RecentEdits.list()
+    }
+
+    /// Opens a recently edited photo again, with all its edits, to change it further.
+    private func open(_ entry: RecentEdits.Entry) {
+        guard let image = RecentEdits.original(entry.id) else { loadRecent(); return }
+        Haptics.tick()
+        let restored = EditSession(image: image, recipe: entry.state.recipe, isAutoEdit: entry.state.isAutoEdit, restoring: entry.state)
+        restored.recentID = entry.id
+        restored.habits = store.habits
+        restored.startAutosave()
+        session = restored
+    }
+
+    private var recentRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Recently edited").font(.headline).foregroundStyle(Theme.ink)
+                Spacer()
+                Text("Tap to keep editing").font(.footnote).foregroundStyle(Theme.muted)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(recent) { entry in
+                        Button { open(entry) } label: {
+                            ZStack {
+                                Theme.soft
+                                if let thumb = RecentEdits.thumbnail(entry.id) {
+                                    Image(uiImage: thumb).resizable().scaledToFill()
+                                }
+                            }
+                            .frame(width: 92, height: 116)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edited photo, saved \(entry.savedAt.formatted(.relative(presentation: .named)))")
+                        .accessibilityHint("Opens it with all its edits")
+                    }
+                }
+            }
+            .scrollClipDisabled()
+        }
     }
 
     var body: some View {
@@ -35,6 +110,7 @@ struct HomeView: View {
                                  updated: store.tuneUpdated, openStyle: { showStyle = true })
                     }
                     actions
+                    if !recent.isEmpty { recentRow }
                     if !guideCardHidden {
                         PhotosGuideCard(open: { showPhotosGuide = true },
                                         close: { withAnimation { guideCardHidden = true } })
@@ -82,16 +158,14 @@ struct HomeView: View {
                 return
             }
             #endif
-            // Once, right after setup: how to use MyTune from the Photos app.
-            if store.profile != nil, !guideShown, !SelfTest.isRequested, !ProcessInfo.processInfo.arguments.contains("-demo-editor") {
-                guideShown = true
-                try? await Task.sleep(nanoseconds: 700_000_000)
-                if session == nil && Autosave.load() == nil { showPhotosGuide = true }
-            }
+            await offerPhotosGuide()
             // The app stopped while a photo was open: offer to carry on with it.
             guard session == nil, recovered == nil, let found = Autosave.load() else { return }
             recovered = found
             askToRecover = true
+        }
+        .onChange(of: session == nil) { _, closed in
+            if closed { Task { await offerPhotosGuide() } }
         }
         .alert("Continue your last photo?", isPresented: $askToRecover) {
             Button("Continue") {
@@ -107,6 +181,8 @@ struct HomeView: View {
         } message: {
             Text("The app closed while you were editing. Your photo and all your changes are still here.")
         }
+        .onAppear { loadRecent() }
+        .onReceive(NotificationCenter.default.publisher(for: .recentEditsChanged)) { _ in loadRecent() }
         .onChange(of: session) { old, new in
             // Back from the editor on purpose: nothing to bring back later.
             if new == nil { old?.stopAutosave() }
@@ -437,14 +513,19 @@ struct PhotoResultView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
-                        if savedUnchanged { dismiss() } else { confirmLeave = true }
+                        // Only ask when something the user did would be lost (opened and looked: just go back).
+                        if savedUnchanged || !session.canUndo { dismiss() } else { confirmLeave = true }
                     } label: {
                         Label("Back", systemImage: "chevron.backward")
                     }
                     .disabled(isSaving)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { share() } label: {
+                    Menu {
+                        ForEach(ShareFormat.allCases) { format in
+                            Button { share(format) } label: { Label(format.title, systemImage: format.symbol) }
+                        }
+                    } label: {
                         if isSharing { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
                     }
                     .disabled(isSharing || isSaving || session.isAnalyzing)
@@ -501,6 +582,8 @@ struct PhotoResultView: View {
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 Button("Remember") {
+                    // A short thank-you that says what the tune now knows.
+                    let learned = session.changesFromMyTune.prefix(3).map { Self.friendly($0.feature, up: $0.to > $0.from) }
                     if let profile = store.profile {
                         store.profile = session.learnedProfile(from: profile)
                         Task { store.addMyFace(await session.editedFacePrint()) }
@@ -508,6 +591,7 @@ struct PhotoResultView: View {
                     session.markLearned()
                     Haptics.success()
                     askToRemember = false
+                    showLearned(learned)
                 }
                 .buttonStyle(PrimaryButtonStyle(tint: Theme.blush))
             }
@@ -518,15 +602,40 @@ struct PhotoResultView: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    /// "You changed: Waist −30 → −50, Brightness +20 → +40."
+    /// In words, not numbers: "You made your waist slimmer and the photo brighter."
     private var changesText: String {
-        func shown(_ value: Double) -> String {
-            let v = Int((value * 100).rounded())
-            return v > 0 ? "+\(v)" : "\(v)"
+        let phrases = session.changesFromMyTune.prefix(4).map { Self.friendly($0.feature, up: $0.to > $0.from) }
+        guard !phrases.isEmpty else { return "MyTune can learn from your changes." }
+        let list = phrases.count > 1 ? phrases.dropLast().joined(separator: ", ") + " and " + phrases.last! : phrases[0]
+        let more = session.changesFromMyTune.count > 4 ? ", and a few more things" : ""
+        return "You " + list + more + ". Want MyTune to do that for you next time?"
+    }
+
+    /// One change, said the way a friend would: "made your waist slimmer", "warmed up the light".
+    static func friendly(_ feature: EditFeature, up: Bool) -> String {
+        switch feature {
+        case .exposure: return up ? "made the photo brighter" : "made the photo darker"
+        case .warmth: return up ? "warmed up the light" : "cooled down the light"
+        case .contrast: return up ? "added punch" : "softened the contrast"
+        case .saturation: return up ? "made colours richer" : "made colours softer"
+        case .smoothSkin: return up ? "smoothed your skin more" : "kept more skin texture"
+        case .whitenTeeth: return up ? "made your teeth whiter" : "kept your teeth more natural"
+        case .brightenEyes: return up ? "brightened your eyes more" : "brightened your eyes less"
+        case .blurBackground: return up ? "blurred the background more" : "kept the background sharper"
+        default:
+            // The body part, not the slider's name: "face size" → "face", "nose width" → "nose".
+            let parts: [EditFeature: String] = [.faceSize: "face", .faceWidth: "face", .faceHeight: "face",
+                                                .eyeSize: "eyes", .noseWidth: "nose", .noseLength: "nose",
+                                                .legWidth: "legs", .neckWidth: "neck", .upperArms: "upper arms"]
+            let name = parts[feature] ?? feature.title.lowercased()
+            if feature == .lengthenLegs { return up ? "made your legs longer" : "kept your legs as they are" }
+            if let ends = feature.endLabels {
+                let word = up ? ends.plus : ends.minus
+                let whose = feature.group == .background ? "the" : "your"
+                return "made \(whose) \(name) \(word)"
+            }
+            return up ? "used more \(name)" : "used less \(name)"
         }
-        let parts = session.changesFromMyTune.prefix(5).map { "\($0.feature.title) \(shown($0.from)) → \(shown($0.to))" }
-        let more = session.changesFromMyTune.count > 5 ? " and more" : ""
-        return "You changed " + parts.joined(separator: ", ") + more + ". MyTune can use this from now on."
     }
 
     /// After saving or sharing: if the user changed MyTune's edits, ask whether to keep learning from them.
@@ -540,10 +649,21 @@ struct PhotoResultView: View {
         }
     }
 
-    private func share() {
+    private func share(_ format: ShareFormat = .photo) {
         isSharing = true
         Task {
-            shareFile = await session.exportFile()
+            if format == .photo {
+                shareFile = await session.exportFile()
+            } else if let cg = await session.renderFullSizeImage() {
+                let edited = UIImage(cgImage: cg).cropped(to: session.crop)
+                let made: UIImage
+                switch format {
+                case .beforeAfter: made = SharePictures.beforeAfter(original: session.original.cropped(to: session.crop), edited: edited)
+                case .post: made = SharePictures.framed(edited, aspect: 4.0 / 5.0)
+                default: made = SharePictures.framed(edited, aspect: 9.0 / 16.0)
+                }
+                shareFile = SharePictures.file(made, name: "MyTune-\(format.rawValue)-\(Int(Date().timeIntervalSince1970))")
+            }
             if shareFile == nil { savedMessage = "Sorry, the photo couldn't be prepared for sharing." }
             isSharing = false
         }
@@ -563,6 +683,17 @@ struct PhotoResultView: View {
         }
     }
 
+    /// "Your tune learned: you made your waist slimmer." Shown once, after "Remember".
+    private func showLearned(_ phrases: [String]) {
+        let list = phrases.count > 1 ? phrases.dropLast().joined(separator: ", ") + " and " + phrases.last! : (phrases.first ?? "your changes")
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            withAnimation(Theme.spring) { toast = "Your tune learned: " + list }
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            withAnimation(Theme.spring) { toast = nil }
+        }
+    }
+
     @State private var askStill = false
     @State private var liveProgress: Double?
 
@@ -579,7 +710,7 @@ struct PhotoResultView: View {
         Task {
             if let made = await session.exportLive(progress: { liveProgress = $0 }) {
                 let result = await LiveExport.save(photo: made.photo, video: made.video)
-                if case .saved = result { showToast("Saved to Photos as a Live Photo"); savedUnchanged = true }
+                if case .saved = result { showToast("Saved to Photos as a Live Photo"); savedUnchanged = true; UserDefaults.standard.set(true, forKey: "savedOnce.v1"); session.rememberAsRecent { NotificationCenter.default.post(name: .recentEditsChanged, object: nil) } }
                 else { savedMessage = PhotoExport.message(for: result) }
                 try? FileManager.default.removeItem(at: made.photo)
                 try? FileManager.default.removeItem(at: made.video)
@@ -598,7 +729,7 @@ struct PhotoResultView: View {
             // and only "Saved" when Photos really has it.
             if let file = await session.exportFile() {
                 let result = await PhotoExport.saveToPhotos([file])
-                if case .saved = result { showToast("Saved to Photos"); savedUnchanged = true }
+                if case .saved = result { showToast("Saved to Photos"); savedUnchanged = true; UserDefaults.standard.set(true, forKey: "savedOnce.v1"); session.rememberAsRecent { NotificationCenter.default.post(name: .recentEditsChanged, object: nil) } }
                 else { savedMessage = PhotoExport.message(for: result) }
                 try? FileManager.default.removeItem(at: file)
             } else {
@@ -649,4 +780,9 @@ struct MyTuneCard: View {
         }
         .padding(.vertical, 6)
     }
+}
+
+extension Notification.Name {
+    /// A photo was saved, so "Recently edited" has a new first photo.
+    static let recentEditsChanged = Notification.Name("MyTune.recentEditsChanged")
 }

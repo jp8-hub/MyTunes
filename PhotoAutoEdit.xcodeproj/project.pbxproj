@@ -61,6 +61,8 @@
 				Models/LiveSource.swift,
 				Models/MyTuneSummary.swift,
 				Models/ProfileStore.swift,
+				Models/RecentEdits.swift,
+				Models/SharePictures.swift,
 				PhotoAutoEditApp.swift,
 				"SelfTest/selftest-beach.jpg",
 				"SelfTest/selftest-group-iphone.heic",
@@ -73,6 +75,8 @@
 				"SelfTest/selftest-sit-floor.jpg",
 				"SelfTest/selftest-sit-floor2.jpg",
 				"SelfTest/selftest-sit-perch.jpg",
+				"SelfTest/selftest-sunglasses-pair.jpg",
+				"SelfTest/selftest-sunglasses.jpg",
 				SelfTest/SelfTest.swift,
 				SelfTest/SelfTestLive.swift,
 				Theme.swift,
@@ -99,6 +103,8 @@
 				Models/LiveSource.swift,
 				Models/MyTuneSummary.swift,
 				Models/ProfileStore.swift,
+				Models/RecentEdits.swift,
+				Models/SharePictures.swift,
 				PhotoAutoEditApp.swift,
 				"SelfTest/selftest-beach.jpg",
 				"SelfTest/selftest-group-iphone.heic",
@@ -111,6 +117,8 @@
 				"SelfTest/selftest-sit-floor.jpg",
 				"SelfTest/selftest-sit-floor2.jpg",
 				"SelfTest/selftest-sit-perch.jpg",
+				"SelfTest/selftest-sunglasses-pair.jpg",
+				"SelfTest/selftest-sunglasses.jpg",
 				SelfTest/SelfTest.swift,
 				SelfTest/SelfTestLive.swift,
 				Theme.swift,
@@ -508,6 +516,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = MyTune;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "MyTune saves your edited photos to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Test build only: MyTune puts its free test photos into a Testphotos album. It does not look at your other photos.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

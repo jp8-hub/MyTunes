@@ -27,7 +27,7 @@ enum LiveTune {
         switch feature.group {
         case .face, .makeup: return true
         case .body: return false
-        case .background: return [.exposure, .warmth, .contrast, .saturation].contains(feature)
+        case .background: return [.exposure, .warmth, .contrast, .saturation, .highlights, .shadows, .sharpness, .vignette].contains(feature)
         }
     }
 }

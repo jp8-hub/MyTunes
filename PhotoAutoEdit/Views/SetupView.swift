@@ -76,6 +76,34 @@ struct SetupView: View {
         }
     }
 
+    /// Which photos teach MyTune best. On photo 2 and 3 it asks for something different.
+    private var photoTips: some View {
+        let tips: [(String, String)] = finished.isEmpty
+            ? [("person.fill", "Just you, face clearly visible"),
+               ("figure.stand", "Head to at least the hips, for the body tools"),
+               ("sun.max", "Good light, no sunglasses")]
+            : [("arrow.triangle.2.circlepath", "A different photo from the last one"),
+               ("figure.seated.side", "Another pose or place: sitting, outside, a selfie"),
+               ("person.2", "With friends works too: you pick yourself")]
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(finished.isEmpty ? "BEST PHOTOS TO START WITH" : "FOR THIS ONE")
+                .font(.caption.weight(.semibold))
+                .tracking(1)
+                .foregroundStyle(Theme.muted)
+            ForEach(tips, id: \.1) { tip in
+                HStack(spacing: 12) {
+                    Image(systemName: tip.0)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.blush)
+                        .frame(width: 24)
+                    Text(tip.1).font(.subheadline).foregroundStyle(Theme.ink)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+    }
+
     private var intro: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -132,6 +160,10 @@ struct SetupView: View {
                 .card(radius: Theme.Radius.l, padding: Theme.Space.xl)
                 .padding(.horizontal, 24)
                 .padding(.top, 28)
+
+                photoTips
+                    .padding(.horizontal, 24)
+                    .padding(.top, 16)
 
                 PhotosPicker(selection: $pickerItem, matching: .images) {
                     HStack(spacing: 10) {

@@ -17,7 +17,7 @@ enum EditorTab: Hashable, Identifiable, CaseIterable {
     }
 }
 
-enum BrushTool { case erase, smooth }
+enum BrushTool { case erase, smooth, liquify }
 
 /// "Erasing…", "Smoothing…": a small capsule at the top right while something takes a moment.
 /// It waits 150 ms before showing (instant edits don't flicker) and never blocks a touch.
@@ -87,11 +87,21 @@ struct EditorView: View {
     /// The section at the top of the tool list (follows scrolling; the buttons above jump to one).
     @State private var visibleSection: EditorTab?
     @State private var followingScroll = false
+    /// "Your tune": the sliders MyTune set for this photo (taken once the photo is analysed, so a
+    /// slider never jumps away while it is being moved to 0).
+    @State private var yourTune: [EditFeature] = []
+    /// "All tools" below "Your tune": folded until wanted.
+    @State private var allToolsOpen = false
     private static let sections: [EditorTab] = [.face, .body, .makeup, .background]
     /// The crop when the current drag began, and which corner is dragged (nil = moving).
     @State private var cropDragStart: CropSettings?
     @State private var cropHandle: Int?
     @State private var showOriginal = false
+    /// Before/after with a line to drag: before on the left of it, after on the right.
+    @State private var compareOn = false
+    @State private var compareSplit: CGFloat = 0.5
+    /// Opening a photo: MyTune's result sweeps in over the original once (0 → 1), then nil.
+    @State private var reveal: CGFloat?
     /// The brush that is on (erase things, or smooth skin), or nil.
     @State private var brushTool: BrushTool?
     /// The brush rubs out what was painted instead of painting.
@@ -147,9 +157,15 @@ struct EditorView: View {
                         } else {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 26) {
-                                    ForEach(Self.sections) { section in
-                                        if let group = section.group {
-                                            toolSection(group).id(section)
+                                    if !yourTune.isEmpty && !session.isAnalyzing {
+                                        yourTuneSection
+                                        allToolsHeader
+                                    }
+                                    if allToolsOpen || yourTune.isEmpty || session.isAnalyzing {
+                                        ForEach(Self.sections) { section in
+                                            if let group = section.group {
+                                                toolSection(group).id(section)
+                                            }
                                         }
                                     }
                                 }
@@ -181,6 +197,17 @@ struct EditorView: View {
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: panelLevel)
         .onChange(of: tab) { _, newTab in
             if newTab == .crop { resetZoom(); brushTool = nil }
+        }
+        .onChange(of: session.isAnalyzing) { _, analyzing in
+            if !analyzing {
+                fillYourTune()
+                startReveal()
+            }
+        }
+        .onAppear { if !session.isAnalyzing { fillYourTune() } }
+        .onChange(of: tab) { _, _ in
+            // Jumping to an area always shows its tools.
+            if !allToolsOpen { withAnimation(.snappy) { allToolsOpen = true } }
         }
         .onChange(of: brushTool) { _, tool in
             // Painting needs the photo: make room for it.
@@ -323,6 +350,35 @@ struct EditorView: View {
                         .interpolation(.high)
                         .scaledToFit()
                         .frame(width: geo.size.width, height: geo.size.height)
+                    if let reveal, !isCropping {
+                        // The original still showing to the right of the sweep, with a soft bright edge.
+                        Image(uiImage: session.original.cropped(to: crop))
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .mask(alignment: .leading) {
+                                HStack(spacing: 0) {
+                                    Color.clear.frame(width: geo.size.width * reveal * 1.1)
+                                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                                        .frame(width: 70)
+                                    Color.black
+                                }
+                                .frame(width: geo.size.width * 1.2 + 70, alignment: .leading)
+                                .offset(x: -40)
+                            }
+                            .allowsHitTesting(false)
+                    }
+                    if compareOn && !isCropping {
+                        Image(uiImage: session.original.cropped(to: crop))
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .mask(alignment: .leading) {
+                                Rectangle().frame(width: geo.size.width * compareSplit)
+                            }
+                    }
                     if brushTool != nil && !isCropping {
                         brushOverlay(fitted: fitted, crop: crop)
                     }
@@ -346,6 +402,7 @@ struct EditorView: View {
 
                 if let tool = brushTool, !isCropping {
                     Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
+                         : tool == .liquify ? "Drag on yourself to push · two fingers zoom"
                          : "Paint where the skin should be smoother · two fingers zoom")
                         .font(.footnote.bold())
                         .padding(8)
@@ -399,6 +456,7 @@ struct EditorView: View {
                             panAtStart = pan
                         })
                 }
+                if compareOn && !isCropping { compareLine(width: geo.size.width) }
             }
             .contentShape(Rectangle())
             .gesture(isCropping ? cropGesture(fitted: fitted, imageSize: full.size) : nil)
@@ -408,7 +466,22 @@ struct EditorView: View {
                 if session.live != nil && !isCropping && brushTool == nil {
                     LiveBadge(session: session).padding(.leading, 10)
                 }
-                if brushTool == nil && !isCropping && !toolsHidden {
+                if brushTool == nil && !isCropping {
+                    Button {
+                        Haptics.tick()
+                        withAnimation(.snappy) { compareOn.toggle(); compareSplit = 0.5 }
+                        if compareOn { resetZoom() }
+                    } label: {
+                        Label(compareOn ? "Done" : "Compare", systemImage: compareOn ? "checkmark" : "rectangle.split.2x1")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(.black.opacity(0.45), in: Capsule())
+                    }
+                    .padding(.leading, 10)
+                    .accessibilityLabel(compareOn ? "Stop comparing" : "Compare before and after")
+                }
+                if brushTool == nil && !isCropping && !toolsHidden && !compareOn {
                     Text(zoom > 1 ? "Double-tap to zoom out" : "Hold to compare · pinch to zoom")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.7))
@@ -419,6 +492,44 @@ struct EditorView: View {
         }
         .overlay(alignment: .bottomTrailing) { undoButtons }
         .overlay(alignment: .top) { appliedNote }
+    }
+
+    // MARK: Compare
+
+    /// The line between before and after: drag it anywhere on the photo.
+    private func compareLine(width: CGFloat) -> some View {
+        let x = width * compareSplit
+        return ZStack(alignment: .topLeading) {
+            Color.clear.contentShape(Rectangle())
+            Rectangle()
+                .fill(.white)
+                .frame(width: 2)
+                .shadow(color: .black.opacity(0.35), radius: 3)
+                .offset(x: x - 1)
+            Circle()
+                .fill(.white)
+                .frame(width: 36, height: 36)
+                .overlay(Image(systemName: "arrow.left.and.right").font(.footnote.weight(.bold)).foregroundStyle(Theme.ink))
+                .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+                .offset(x: x - 18)
+                .frame(maxHeight: .infinity)
+            HStack {
+                Text("Before"); Spacer(); Text("After")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            .padding(.horizontal, 14).padding(.top, 70)
+        }
+        .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+            compareSplit = min(max(value.location.x / max(width, 1), 0), 1)
+        })
+        .accessibilityElement()
+        .accessibilityLabel("Before and after")
+        .accessibilityValue("\(Int(compareSplit * 100)) percent before")
+        .accessibilityAdjustableAction { direction in
+            compareSplit = min(max(compareSplit + (direction == .increment ? 0.1 : -0.1), 0), 1)
+        }
     }
 
     // MARK: Brushes
@@ -448,6 +559,12 @@ struct EditorView: View {
             switch tool {
             case .erase: pendingErase.append(stroke)
             case .smooth: session.addSmoothStroke(stroke)
+            case .liquify:
+                // Where the finger started is pushed to where it let go.
+                if let first = currentStroke.first, let last = currentStroke.last {
+                    session.addPush(LiquifyPush(from: first, to: last, radius: max(0.01, width * 0.8)))
+                    Haptics.tick()
+                }
             }
             currentStroke = []
         }
@@ -698,6 +815,96 @@ struct EditorView: View {
         .padding(.vertical, 8)
     }
 
+    /// Once per photo, when MyTune has changed something: its result sweeps in over the original (0.6 s).
+    private func startReveal() {
+        guard !yourTune.isEmpty || session.recipe != EditRecipe.neutral, !UIAccessibility.isReduceMotionEnabled else { return }
+        reveal = 0
+        Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            withAnimation(.easeInOut(duration: 0.6)) { reveal = 1 }
+            Haptics.tick()
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            reveal = nil
+        }
+    }
+
+    private func fillYourTune() {
+        guard yourTune.isEmpty else { return }
+        yourTune = EditFeature.allCases.filter { f in
+            session.available.contains(f) && !f.isSwitchOnly && session.recipe.isActive(f)
+        }
+        allToolsOpen = yourTune.isEmpty
+    }
+
+    /// The sliders that make this photo yours, first: what MyTune set (and what the user tunes most).
+    private var yourTuneSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Your tune").font(.title2.weight(.bold)).foregroundStyle(Theme.ink)
+                Text("What MyTune set for this photo. Fine-tune it here.")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            }
+            tuneStrengthRow
+            VStack(spacing: 0) {
+                ForEach(Array(yourTune.enumerated()), id: \.element) { index, feature in
+                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 44) }
+                    featureRow(feature, compact: true)
+                }
+            }
+            .toolCard()
+        }
+    }
+
+    /// All of MyTune's edits on this photo at once, from none to as learned.
+    private var tuneStrengthRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Tune strength", systemImage: "dial.medium")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Text("\(Int((session.tuneStrength * 100).rounded())) %")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Theme.blush)
+            }
+            Slider(value: Binding(get: { session.tuneStrength },
+                                  set: { session.setTuneStrength(($0 * 20).rounded() / 20) }),
+                   in: 0...1,
+                   onEditingChanged: { editing in if !editing { Haptics.tick() } })
+                .tint(Theme.blush)
+                .accessibilityLabel("Tune strength")
+                .accessibilityValue("\(Int((session.tuneStrength * 100).rounded())) percent")
+            HStack {
+                Text("subtle").font(.caption).foregroundStyle(Theme.muted)
+                Spacer()
+                Text("full tune").font(.caption).foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(.vertical, 10)
+        .toolCard()
+    }
+
+    /// Opens or folds every other tool, by area.
+    private var allToolsHeader: some View {
+        Button {
+            Haptics.tick()
+            withAnimation(.snappy) { allToolsOpen.toggle() }
+        } label: {
+            HStack {
+                Text("All tools").font(.title3.weight(.bold)).foregroundStyle(Theme.ink)
+                Spacer()
+                Text(allToolsOpen ? "Hide" : "Show").font(.footnote.weight(.semibold)).foregroundStyle(Theme.blush)
+                Image(systemName: "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.blush)
+                    .rotationEffect(.degrees(allToolsOpen ? 180 : 0))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(allToolsOpen ? "Hide all tools" : "Show all tools")
+    }
+
     /// One area: a big title with its MyTune switch, then its tools in a card.
     private func toolSection(_ group: EditGroup) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -729,9 +936,20 @@ struct EditorView: View {
                 .toolCard()
             } else {
                 let usable = group.features.filter { session.available.contains($0) }
-                if !usable.isEmpty {
+                // The face in two cards: retouch (skin, eyes, teeth) and shape (proportions).
+                let parts: [(String?, [EditFeature])] = group == .face
+                    ? [("Retouch", usable.filter { !$0.isShape }), ("Shape", usable.filter(\.isShape))]
+                    : [(nil, usable)]
+                ForEach(parts.filter { !$0.1.isEmpty }, id: \.1) { part in
+                    if let heading = part.0 {
+                        Text(heading.uppercased())
+                            .font(.caption.weight(.semibold))
+                            .tracking(1)
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 4)
+                    }
                     VStack(spacing: 0) {
-                        ForEach(Array(usable.enumerated()), id: \.element) { index, feature in
+                        ForEach(Array(part.1.enumerated()), id: \.element) { index, feature in
                             if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 44) }
                             featureRow(feature, compact: true)
                         }
@@ -745,6 +963,7 @@ struct EditorView: View {
                         .padding(.horizontal, 4)
                 }
                 if group == .face { smoothBrushControls.toolCard() }
+                if group == .body && session.hasPerson { liquifyControls.toolCard() }
                 if group == .background {
                     VStack(alignment: .leading, spacing: 10) { eraseControls; suggestionArea }.toolCard()
                 }
@@ -811,6 +1030,37 @@ struct EditorView: View {
                     Text("Strength").font(.footnote)
                     Slider(value: $smoothStrength, in: 0.2...1).tint(Theme.blush)
                 }
+            }
+        }
+    }
+
+    /// Finger liquify: drag on yourself to nudge a contour. The background never moves.
+    private var liquifyControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(get: { brushTool == .liquify }, set: { on in
+                brushTool = on ? .liquify : nil
+                eraserOn = false
+            })) {
+                toolLabel("Liquify", "hand.point.up.left.and.text")
+            }
+            if brushTool == .liquify {
+                Text("Drag on yourself to gently push a contour in or out. Only you move, never the background.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                HStack {
+                    Text("Size").font(.footnote)
+                    Slider(value: $brushSize, in: 0...1).tint(Theme.blush)
+                    Circle().fill(Theme.blush.opacity(0.6)).frame(width: brushPoints / 2.2, height: brushPoints / 2.2).frame(width: 30)
+                }
+                HStack {
+                    Button { session.undoPush() } label: { Label("Undo push", systemImage: "arrow.uturn.backward") }
+                        .disabled(session.pushes.isEmpty)
+                    Spacer()
+                    Button(role: .destructive) { session.clearPushes() } label: { Label("Clear", systemImage: "xmark.circle") }
+                        .disabled(session.pushes.isEmpty)
+                }
+                .font(.footnote)
+                .buttonStyle(.bordered)
             }
         }
     }

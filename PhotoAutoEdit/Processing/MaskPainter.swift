@@ -140,3 +140,25 @@ extension CGRect {
 
     var center: CGPoint { CGPoint(x: midX, y: midY) }
 }
+
+/// One finger push of the liquify tool: the picture under `from` is moved toward `to`.
+/// Normalized photo coordinates (0...1, bottom-left origin); `radius` is a share of the longer side.
+struct LiquifyPush: Equatable, Codable {
+    var from: CGPoint
+    var to: CGPoint
+    var radius: CGFloat
+
+    /// The move as a warp, in photo pixels. Only on the person (a push that starts on the
+    /// background does nothing), and never further than about half the brush, so it can't tear.
+    func op(size: CGSize, mask: MaskBitmap?) -> WarpOp? {
+        let start = CGPoint(x: from.x * size.width, y: from.y * size.height)
+        let end = CGPoint(x: to.x * size.width, y: to.y * size.height)
+        guard let mask, mask.contains(start) else { return nil }
+        let r = max(4, radius * max(size.width, size.height))
+        let d = CGVector(dx: end.x - start.x, dy: end.y - start.y)
+        let length = hypot(d.dx, d.dy)
+        guard length > 0.5 else { return nil }
+        let shift = min(length, r * 0.5)
+        return WarpOp.pull(start, toward: d, by: shift, inside: r, outside: r, along: r * 0.9)
+    }
+}
