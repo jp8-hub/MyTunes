@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The storage the app and the "Edit with MyTune" Photos extension share (an App Group on the
@@ -13,6 +14,16 @@ enum SharedStore {
     /// The shared defaults (the plain app defaults when the App Group isn't available, e.g. on a Mac).
     /// A short trace of what the Photos extensions did (in the shared folder, numbers and steps
     /// only, never photo content), so a failure on the phone can be read afterwards.
+    /// Memory this process uses right now, in MB (for the extension trace: extensions get little).
+    static var memoryMB: Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return ok == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
+    }
+
     static func trace(_ step: String) {
         guard let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return }
         let url = folder.appendingPathComponent("extension-trace.log")

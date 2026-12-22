@@ -39,7 +39,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
     // Face: shape
     case faceSize, faceWidth, faceHeight, jawline, chin, doubleChin, forehead, eyeSize, noseWidth, noseLength, lips, neckWidth
     // Body
-    case shoulders, arms, upperArms, waist, hips, legWidth, lengthenLegs
+    case shoulders, arms, upperArms, waist, hips, legWidth, lengthenLegs, evenArmpits
     // Background / whole picture
     case exposure, warmth, contrast, saturation, highlights, shadows, sharpness, vignette, blurBackground, straighten, removePeople
 
@@ -50,7 +50,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .blush, .mascara, .lipColour, .brows: return .makeup
         case .smoothSkin, .brightenEyes, .whitenTeeth, .eyeColour, .darkCircles, .blemishes, .faceSize, .faceWidth, .faceHeight, .jawline, .chin,
              .doubleChin, .forehead, .eyeSize, .noseWidth, .noseLength, .lips, .neckWidth: return .face
-        case .shoulders, .arms, .upperArms, .waist, .hips, .legWidth, .lengthenLegs: return .body
+        case .shoulders, .arms, .upperArms, .waist, .hips, .legWidth, .lengthenLegs, .evenArmpits: return .body
         default: return .background
         }
     }
@@ -87,6 +87,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .hips: return "figure.dress.line.vertical.figure"
         case .legWidth: return "figure.walk"
         case .lengthenLegs: return "ruler"
+        case .evenArmpits: return "hand.raised"
         case .exposure: return "sun.max"
         case .warmth: return "thermometer.sun"
         case .contrast: return "circle.lefthalf.filled"
@@ -132,6 +133,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         case .hips: return "Hips & butt"
         case .legWidth: return "Slim legs"
         case .lengthenLegs: return "Longer legs"
+        case .evenArmpits: return "Even armpits"
         case .exposure: return "Brightness"
         case .warmth: return "Warmth"
         case .contrast: return "Contrast"

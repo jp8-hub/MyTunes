@@ -201,6 +201,16 @@ enum PhotoEditor {
             }
         }
 
+        // 1b. Even armpits (skin tone only, before any shape move so it moves along).
+        if recipe.isGroupEnabled(.body), recipe.amount(.evenArmpits) > 0 {
+            let spots = analysis.armpits.map { spot -> ArmpitSpot in
+                // The analysis may be of a smaller copy: spots in this image's pixels.
+                let k = extent.width / max(analysis.size.width, 1)
+                return ArmpitSpot(centre: CGPoint(x: spot.centre.x * k, y: spot.centre.y * k), radius: spot.radius * k, skin: spot.skin)
+            }
+            image = Armpits.apply(spots, to: image, amount: recipe.amount(.evenArmpits))
+        }
+
         // 2. Background blur, keeping people sharp.
         let blur = recipe.amount(.blurBackground)
         if blur > 0, let people = analysis.personMask {

@@ -13,12 +13,18 @@ enum AutoEditor {
 
     /// `focusCentres`: where the chosen people are (0...1, bottom-left). Nil: the main person.
     /// Empty: nobody in this photo gets face or body edits.
-    static func edit(_ cgImage: CGImage, recipe: EditRecipe, focusCentres: [CGPoint]? = nil) -> Result {
+    /// `lightShift`: a change the user made by hand on another photo of a batch, added to the
+    /// light sliders after they are matched to this photo (so the photo keeps its own exposure).
+    static func edit(_ cgImage: CGImage, recipe: EditRecipe, focusCentres: [CGPoint]? = nil,
+                     lightShift: [EditFeature: Double] = [:]) -> Result {
         let source = CIImage(cgImage: cgImage)
         let analysis = PhotoAnalysis.analyze(cgImage).focused(onCentres: focusCentres)
         var recipe = recipe
         if let target = recipe.lookTarget, recipe.isTuneOn(.background) {
             recipe = LookMatcher.match(source, recipe: recipe, target: target)
+        }
+        for (feature, shift) in lightShift {
+            recipe[feature] = FeatureSetting(enabled: true, amount: min(1, max(-1, recipe[feature].amount + shift)), option: recipe[feature].option)
         }
         let erased = PhotoEditor.erase(source, analysis: analysis,
                                        removePeople: recipe.isActive(.removePeople), strokes: [])

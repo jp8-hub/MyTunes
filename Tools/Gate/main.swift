@@ -1,4 +1,5 @@
 import CoreImage
+import Vision
 import Foundation
 
 // Regression gate: every shape tool at -100, -50, +50 and +100 on every test photo, and every face
@@ -448,6 +449,180 @@ func checkLiquify(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) 
     return String(format: "liquify moved %.1f, bg %d px", moved, touched)
 }
 
+
+/// Arms, upper arms and waist at -100, measured on the result (this is what the earlier checks missed:
+/// they only made sure the background far away stayed and that "something" changed):
+/// the part must really get narrower, the outfit away from the arm must not change, the background
+/// beyond the uncovered strip must stay exactly as it was, and the strip must be as sharp as the
+/// background around it (no blurred patch).
+func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String {
+    // Compared with the same photo edited with no shape tool (the switches stay as they are).
+    let base = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0))
+    guard let body = analysis.mainBody ?? analysis.bodiesToEdit.first, let pm = analysis.personBitmap,
+          let before = RGBABitmap(image: base, extent: source.extent) else { return "real shape: no body" }
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis)
+    let W = before.width, H = before.height
+    let k = source.extent.width / analysis.size.width
+    let j = body.joints
+    var segs: [(CGPoint, CGPoint)] = []
+    var elbowsOnly: [CGPoint] = []
+    for (a, b, c) in [(VNHumanBodyPoseObservation.JointName.leftShoulder, VNHumanBodyPoseObservation.JointName.leftElbow, VNHumanBodyPoseObservation.JointName.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
+        // No wrist found: the forearm goes somewhere from the elbow; a forearm-long disc there is arm too.
+        if let p = j[a], let q = j[b] { segs.append((p, q)); if let r = j[c] { segs.append((q, r)) } else { elbowsOnly.append(q) } }
+    }
+    func distToSegs(_ p: CGPoint) -> CGFloat {
+        let forearm = segs.first.map { hypot($0.1.x - $0.0.x, $0.1.y - $0.0.y) } ?? 0
+        if elbowsOnly.contains(where: { hypot(p.x - $0.x, p.y - $0.y) < forearm }) { return 0 }
+        return segs.map { (a, b) -> CGFloat in
+            let d = CGVector(dx: b.x - a.x, dy: b.y - a.y); let L = max(1, d.dx * d.dx + d.dy * d.dy)
+            let t = max(0, min(1, ((p.x - a.x) * d.dx + (p.y - a.y) * d.dy) / L))
+            return hypot(p.x - (a.x + d.dx * t), p.y - (a.y + d.dy * t))
+        }.min() ?? .infinity
+    }
+    let ref = Reshaper.plausibleSize(of: body, in: analysis) ?? 200
+    // About an arm's width (as the probe measures it: the larger of shoulder width and 0.8 torso).
+    let sw = [j[.leftShoulder], j[.rightShoulder]].compactMap { $0 }
+    let shoulderWidth = sw.count == 2 ? hypot(sw[0].x - sw[1].x, sw[0].y - sw[1].y) : 0
+    let armZone = max(ref, shoulderWidth) * 0.2
+    func lap(_ b: RGBABitmap, _ x: Int, _ y: Int) -> Float {
+        func l(_ xx: Int, _ yy: Int) -> Float { let o = (yy * b.width + xx) * 4; return Float(b.pixels[o]) * 0.3 + Float(b.pixels[o + 1]) * 0.59 + Float(b.pixels[o + 2]) * 0.11 }
+        return abs(4 * l(x, y) - l(x - 1, y) - l(x + 1, y) - l(x, y - 1) - l(x, y + 1))
+    }
+    let personFull = pm.ciImage.transformed(by: CGAffineTransform(scaleX: source.extent.width / max(1, pm.ciImage.extent.width),
+                                                                 y: source.extent.height / max(1, pm.ciImage.extent.height)))
+    guard let was = RGBABitmap(image: personFull, extent: source.extent) else { return "real shape: no mask" }
+    let available = analysis.availableFeatures()
+    var notes: [String] = []
+    for feature in [EditFeature.arms, .upperArms, .waist] where available.contains(feature) {
+        let r = recipe(feature, -1)
+        let edited = PhotoEditor.render(source, analysis: analysis, recipe: r, cleanPlate: plate)
+        guard let after = RGBABitmap(image: edited, extent: source.extent), let movedCI = PersonLayer.lastMovedMask,
+              let now = RGBABitmap(image: movedCI, extent: source.extent) else { continue }
+        checks += 1
+        // 1. Narrower.
+        var ratio: Double?
+        if feature == .waist {
+            if let h = j[.root] ?? j[.leftHip] ?? j[.rightHip], let s = j[.neck] ?? j[.leftShoulder] ?? j[.rightShoulder] {
+                let y = H - 1 - Int((h.y + (s.y - h.y) * 0.33) * k)
+                if y > 0 && y < H {
+                    func count(_ b: RGBABitmap) -> Int { (0..<W).filter { b.pixels[(y * W + $0) * 4] > 127 }.count }
+                    ratio = Double(count(now)) / Double(max(1, count(was)))
+                }
+            }
+        } else if let cgB = PhotoEditor.context.createCGImage(base, from: source.extent), let cgA = PhotoEditor.context.createCGImage(edited, from: source.extent),
+                  let cb = ColourMap(cgB), let ca = ColourMap(cgA) {
+            var ratios: [Double] = []
+            // Upper arms: only between shoulder and elbow (that's all the tool changes).
+            let shoulders = [j[.leftShoulder], j[.rightShoulder]].compactMap { $0 }
+            for (a, b) in segs where feature != .upperArms || shoulders.contains(a) {
+                let along = CGVector(dx: b.x - a.x, dy: b.y - a.y); let L = hypot(along.dx, along.dy); guard L > 8 else { continue }
+                let across = CGVector(dx: along.dy / L, dy: -along.dx / L)
+                for t in [0.4, 0.6] as [CGFloat] {
+                    let p = CGPoint(x: (a.x + along.dx * t) * k, y: (a.y + along.dy * t) * k)
+                    func width(_ m: ColourMap) -> CGFloat? {
+                        guard let l = m.edge(from: p, direction: across, maxDistance: armZone * 2.5 * k, radius: armZone * 0.25 * k),
+                              let rr = m.edge(from: p, direction: CGVector(dx: -across.dx, dy: -across.dy), maxDistance: armZone * 2.5 * k, radius: armZone * 0.25 * k)
+                        else { return nil }
+                        return hypot(l.x - rr.x, l.y - rr.y)
+                    }
+                    if let wb = width(cb), let wa = width(ca), wb > 4 { ratios.append(Double(wa / wb)) }
+                }
+            }
+            // Where the arm can be told from what's around it, some of it must really be slimmer
+            // (a black sleeve on a black top can't be measured, nor changed: that part stays).
+            if !ratios.isEmpty { ratio = ratios.min() }
+        }
+        // 2.–4. Outfit, background beyond the strip, sharpness of the strip.
+        var outfitOthers = 0, outfitHeads = 0
+        let dumpOutfit = ProcessInfo.processInfo.environment["DUMP_OUTFIT"] != nil
+        var outfitPoints: [(Int, Int)] = []
+        var outfit = 0, person = 0, farBackground = 0, background = 0, strip = 0, ring = 0
+        var stripLap: Float = 0, ringLap: Float = 0
+        func isPerson(_ b: RGBABitmap, _ x: Int, _ y: Int) -> Bool { b.pixels[(y * W + x) * 4] > 127 }
+        for y in stride(from: 6, to: H - 6, by: 2) {
+            for x in stride(from: 6, to: W - 6, by: 2) {
+                let o = (y * W + x) * 4
+                let diff = abs(Int(before.pixels[o]) - Int(after.pixels[o])) + abs(Int(before.pixels[o + 1]) - Int(after.pixels[o + 1]))
+                    + abs(Int(before.pixels[o + 2]) - Int(after.pixels[o + 2]))
+                let p0 = isPerson(was, x, y), p1 = isPerson(now, x, y)
+                if p0 && p1 {
+                    person += 1
+                    let pt = CGPoint(x: CGFloat(x) / k, y: CGFloat(H - 1 - y) / k)
+                    if feature != .waist && diff > 12 && distToSegs(pt) > armZone * 1.6 {
+                        outfit += 1
+                        if dumpOutfit { outfitPoints.append((x, y)) }
+                        if analysis.people.enumerated().contains(where: { $0.offset != analysis.mainIndex && $0.element.mask.contains(pt) }) { outfitOthers += 1 }
+                        if let f = analysis.faces.first(where: { $0.bounds.insetBy(dx: -$0.bounds.width * 0.5, dy: -$0.bounds.height * 0.5).contains(pt) }) { _ = f; outfitHeads += 1 }
+                    }
+                } else if p0 && !p1 {
+                    strip += 1; stripLap += lap(after, x, y)
+                } else if !p0 && !p1 {
+                    background += 1
+                    // Beyond 5 px of either outline: must be exactly the photo.
+                    let nearOutline = [(5, 0), (-5, 0), (0, 5), (0, -5)].contains { isPerson(was, x + $0.0, y + $0.1) || isPerson(now, x + $0.0, y + $0.1) }
+                    if !nearOutline && diff > 12 { farBackground += 1 }
+                    if !nearOutline, [(12, 0), (-12, 0)].contains(where: { isPerson(was, min(W - 1, max(0, x + $0.0)), y) }) { ringLap += lap(before, x, y); ring += 1 }
+                }
+            }
+        }
+        let outfitShare = Double(outfit) * 100 / Double(max(1, person))
+        if dumpOutfit && !outfitPoints.isEmpty, let dir = ProcessInfo.processInfo.environment["DUMP_OUTFIT"] {
+            var px = before.pixels
+            for (x, y) in outfitPoints { for dy in -1...1 { for dx in -1...1 { let o = (min(H - 1, max(0, y + dy)) * W + min(W - 1, max(0, x + dx))) * 4; px[o] = 255; px[o + 1] = 0; px[o + 2] = 0 } } }
+            for (a, b) in segs { for t in stride(from: 0.0, through: 1.0, by: 0.01) { let x = Int((a.x + (b.x - a.x) * t) * k), y = H - 1 - Int((a.y + (b.y - a.y) * t) * k); if x >= 0 && y >= 0 && x < W && y < H { let o = (y * W + x) * 4; px[o] = 0; px[o + 1] = 255; px[o + 2] = 0 } } }
+            let img = CIImage(bitmapData: Data(px), bytesPerRow: W * 4, size: CGSize(width: W, height: H), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            try? PhotoEditor.context.writeJPEGRepresentation(of: img, to: URL(fileURLWithPath: "\(dir)/\(name)-\(feature.rawValue)-outfit.jpg"), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        }
+        let sharp = strip >= 100 && ring > 0 ? Double((stripLap / Float(strip)) / max(0.01, ringLap / Float(ring))) : 1
+        var bad: [String] = []
+        // Wider instead of slimmer is always wrong. Not measurably slimmer is reported (the arm in front of
+        // a top of the same colour can't be measured or moved there; the free parts are).
+        if let ratio, ratio > 1.02 { bad.append(String(format: "wider instead of slimmer (%.2f)", ratio)) }
+        if let ratio, ratio > (feature == .waist ? 0.97 : 0.92) { notes.append("\(feature.rawValue) NOT MEASURABLY SLIMMER") }
+        // Without found elbows the arm's place isn't known here: then this can't be measured.
+        if outfitShare > 1.0 && (feature == .waist || !segs.isEmpty) { bad.append(String(format: "outfit away from the arm changed %.1f %% (%d of %d on other people, %d at heads, %d joints)", outfitShare, outfitOthers, outfit, outfitHeads, j.count)) }
+        if farBackground > max(4, background / 5000) { bad.append("background beyond the strip changed \(farBackground) px") }
+        if sharp < 0.5 { bad.append(String(format: "uncovered strip blurred (sharpness %.2f)", sharp)) }
+        if !bad.isEmpty { failures.append("\(name) \(feature.rawValue) -100: " + bad.joined(separator: ", ")) }
+        notes.append(String(format: "%@ %@ strip %.2f", feature.rawValue, ratio.map { String(format: "%.2f", $0) } ?? "?", sharp))
+    }
+    return "real shape: " + notes.joined(separator: " ")
+}
+
+
+/// "Even armpits": offered only where an armpit is seen; it changes nothing outside the armpits,
+/// visibly evens them, and keeps the skin's texture (no painted patch).
+func checkArmpits(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    let spots = analysis.armpits
+    checks += 1
+    let offered = analysis.availableFeatures().contains(.evenArmpits)
+    if offered != !spots.isEmpty { failures.append("\(name) even armpits: offered \(offered) but \(spots.count) armpit(s) found"); return nil }
+    guard !spots.isEmpty, let before = RGBABitmap(image: source, extent: source.extent) else { return nil }
+    let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(.evenArmpits, 1))
+    guard let after = RGBABitmap(image: edited, extent: source.extent) else { return nil }
+    let k = source.extent.width / analysis.size.width
+    let W = before.width, H = before.height
+    var outside = 0, inside = 0, insideChange = 0.0
+    for y in stride(from: 0, to: H, by: 2) {
+        for x in stride(from: 0, to: W, by: 2) {
+            let o = (y * W + x) * 4
+            let d = abs(Int(before.pixels[o]) - Int(after.pixels[o])) + abs(Int(before.pixels[o + 1]) - Int(after.pixels[o + 1])) + abs(Int(before.pixels[o + 2]) - Int(after.pixels[o + 2]))
+            let p = CGPoint(x: CGFloat(x) / k, y: CGFloat(H - 1 - y) / k)
+            if spots.contains(where: { hypot(p.x - $0.centre.x, p.y - $0.centre.y) < $0.radius * 1.3 }) {
+                inside += 1; insideChange += Double(d) / 3
+            } else if d > 3 { outside += 1 }
+        }
+    }
+    let mean = insideChange / Double(max(1, inside))
+    let s = spots[0]
+    let area = CGRect(x: (s.centre.x - s.radius * 0.6) * k, y: (s.centre.y - s.radius * 0.6) * k, width: s.radius * 1.2 * k, height: s.radius * 1.2 * k)
+    let tb = texture(source, area), ta = texture(edited, area)
+    checks += 2
+    if outside > 0 { failures.append("\(name) even armpits: \(outside) px changed outside the armpits") }
+    if mean < 0.8 || ta < tb * 0.7 { failures.append(String(format: "%@ even armpits: change %.1f (needs 0.8), texture %.2f -> %.2f", name, mean, tb, ta)) }
+    return String(format: "armpits %d, change %.1f, texture %.2f->%.2f", spots.count, mean, tb, ta)
+}
+
 for path in CommandLine.arguments.dropFirst() where path != "-v" {
     let name = (path as NSString).lastPathComponent
     guard let loaded = CIImage(contentsOf: URL(fileURLWithPath: path), options: [.applyOrientationProperty: true]) else {
@@ -460,6 +635,8 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     let available = analysis.availableFeatures()
     var extras: [String] = []
     if let liveLine = checkLive(name, source, analysis) { extras.append(liveLine) }
+    extras.append(checkRealShape(name, source, analysis))
+    if let pitLine = checkArmpits(name, source, analysis) { extras.append(pitLine) }
     if let skinLine = checkSkin(name, source, analysis) { extras.append(skinLine) }
     if let headLine = checkHead(name, source, analysis) { extras.append(headLine) }
     if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
@@ -510,10 +687,10 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
             let cShoulderY = cBody.flatMap { b in [b.joints[.leftShoulder], b.joints[.rightShoulder]].compactMap { $0?.y }.min() } ?? 0
             let cScale = cBody.flatMap { Reshaper.plausibleSize(of: $0, in: cAnalysis) } ?? .infinity
             if cShoulderY > cScale * 0.2 {
-                for f in [EditFeature.arms, .upperArms] {
-                    checks += 1
-                    if !cAvailable.contains(f) { failures.append("\(name) cut at the elbows: \(f.rawValue) not offered") }
-                }
+                // At least one arm tool must still work. A tool may be hidden where it can't find both
+                // real sides of the arm (in front of the body); then the other one has to be offered.
+                checks += 1
+                if !cAvailable.contains(.arms) && !cAvailable.contains(.upperArms) { failures.append("\(name) cut at the elbows: no arm tool offered") }
             }
             _ = checkTools(name + " cut at elbows", cut, cAnalysis, only: [.arms, .upperArms], colour: false)
             extras.append("cut at elbows: arms \(cAvailable.contains(.arms) ? "ok" : "MISSING"), upper arms \(cAvailable.contains(.upperArms) ? "ok" : "MISSING")")

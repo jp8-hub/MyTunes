@@ -34,12 +34,12 @@ enum OneStep {
     }
 
     static func edit(_ url: URL, recipe: EditRecipe, mine: [FaceSignature], notMine: [FaceSignature],
-                     editMainPerson: Bool, maxSide: CGFloat = 4096) -> Result? {
+                     editMainPerson: Bool, maxSide: CGFloat = 4096, analysisSide: CGFloat = 1600) -> Result? {
         autoreleasepool { () -> Result? in
             guard let photo = load(url, maxSide: maxSide) else { return nil }
             let full = CIImage(cgImage: photo)
             // The analysis and the recognition on a small copy.
-            let small = min(1, 1600 / max(full.extent.width, full.extent.height))
+            let small = min(1, analysisSide / max(full.extent.width, full.extent.height))
             let previewImage = full.transformed(by: CGAffineTransform(scaleX: small, y: small))
             guard let preview = PhotoEditor.context.createCGImage(previewImage, from: previewImage.extent.integral) else { return nil }
             var analysis = PhotoAnalysis.analyze(preview)

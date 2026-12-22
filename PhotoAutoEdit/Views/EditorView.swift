@@ -97,9 +97,6 @@ struct EditorView: View {
     @State private var cropDragStart: CropSettings?
     @State private var cropHandle: Int?
     @State private var showOriginal = false
-    /// Before/after with a line to drag: before on the left of it, after on the right.
-    @State private var compareOn = false
-    @State private var compareSplit: CGFloat = 0.5
     /// Opening a photo: MyTune's result sweeps in over the original once (0 → 1), then nil.
     @State private var reveal: CGFloat?
     /// The brush that is on (erase things, or smooth skin), or nil.
@@ -369,16 +366,6 @@ struct EditorView: View {
                             }
                             .allowsHitTesting(false)
                     }
-                    if compareOn && !isCropping {
-                        Image(uiImage: session.original.cropped(to: crop))
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .mask(alignment: .leading) {
-                                Rectangle().frame(width: geo.size.width * compareSplit)
-                            }
-                    }
                     if brushTool != nil && !isCropping {
                         brushOverlay(fitted: fitted, crop: crop)
                     }
@@ -456,7 +443,7 @@ struct EditorView: View {
                             panAtStart = pan
                         })
                 }
-                if compareOn && !isCropping { compareLine(width: geo.size.width) }
+
             }
             .contentShape(Rectangle())
             .gesture(isCropping ? cropGesture(fitted: fitted, imageSize: full.size) : nil)
@@ -467,21 +454,22 @@ struct EditorView: View {
                     LiveBadge(session: session).padding(.leading, 10)
                 }
                 if brushTool == nil && !isCropping {
-                    Button {
-                        Haptics.tick()
-                        withAnimation(.snappy) { compareOn.toggle(); compareSplit = 0.5 }
-                        if compareOn { resetZoom() }
-                    } label: {
-                        Label(compareOn ? "Done" : "Compare", systemImage: compareOn ? "checkmark" : "rectangle.split.2x1")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(.black.opacity(0.45), in: Capsule())
-                    }
-                    .padding(.leading, 10)
-                    .accessibilityLabel(compareOn ? "Stop comparing" : "Compare before and after")
+                    // Hold: the original. Let go: the edit again.
+                    Label(showOriginal ? "Before" : "Hold for before", systemImage: showOriginal ? "eye" : "eye.slash")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(showOriginal ? Theme.blush.opacity(0.9) : .black.opacity(0.45), in: Capsule())
+                        .contentShape(Capsule())
+                        .onLongPressGesture(minimumDuration: 30, maximumDistance: 60, pressing: { down in
+                            if down != showOriginal { Haptics.tick() }
+                            showOriginal = down
+                        }, perform: {})
+                        .padding(.leading, 10)
+                        .accessibilityLabel("Show the original while held")
+                        .accessibilityAddTraits(.isButton)
                 }
-                if brushTool == nil && !isCropping && !toolsHidden && !compareOn {
+                if brushTool == nil && !isCropping && !toolsHidden {
                     Text(zoom > 1 ? "Double-tap to zoom out" : "Hold to compare · pinch to zoom")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.7))
@@ -494,47 +482,10 @@ struct EditorView: View {
         .overlay(alignment: .top) { appliedNote }
     }
 
-    // MARK: Compare
-
-    /// The line between before and after: drag it anywhere on the photo.
-    private func compareLine(width: CGFloat) -> some View {
-        let x = width * compareSplit
-        return ZStack(alignment: .topLeading) {
-            Color.clear.contentShape(Rectangle())
-            Rectangle()
-                .fill(.white)
-                .frame(width: 2)
-                .shadow(color: .black.opacity(0.35), radius: 3)
-                .offset(x: x - 1)
-            Circle()
-                .fill(.white)
-                .frame(width: 36, height: 36)
-                .overlay(Image(systemName: "arrow.left.and.right").font(.footnote.weight(.bold)).foregroundStyle(Theme.ink))
-                .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
-                .offset(x: x - 18)
-                .frame(maxHeight: .infinity)
-            HStack {
-                Text("Before"); Spacer(); Text("After")
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.6), radius: 3)
-            .padding(.horizontal, 14).padding(.top, 70)
-        }
-        .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-            compareSplit = min(max(value.location.x / max(width, 1), 0), 1)
-        })
-        .accessibilityElement()
-        .accessibilityLabel("Before and after")
-        .accessibilityValue("\(Int(compareSplit * 100)) percent before")
-        .accessibilityAdjustableAction { direction in
-            compareSplit = min(max(compareSplit + (direction == .increment ? 0.1 : -0.1), 0), 1)
-        }
-    }
-
-    // MARK: Brushes
 
     /// One finger on the photo while a brush is on: paint (or rub out) at the spot under the finger.
+    // MARK: Brushes
+
     private func paint(_ phase: PhotoTouchView.Phase, _ location: CGPoint, fitted: CGRect, crop: CropSettings,
                        full: CGSize, view: CGSize) {
         guard fitted.width > 0, fitted.height > 0, let tool = brushTool else { return }

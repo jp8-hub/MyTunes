@@ -58,10 +58,10 @@ enum Reshaper {
                 }
             }
             var ops: [WarpOp] = []
-            ops += waist(body, mask: mask, value: recipe.amount(.waist))
+            ops += waist(body, mask: mask, colours: analysis.colours, value: recipe.amount(.waist))
             ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
-            ops += arms(body, mask: mask, value: recipe.amount(.arms))
-            ops += upperArms(body, mask: mask, value: recipe.amount(.upperArms))
+            ops += arms(body, mask: mask, colours: analysis.colours, value: recipe.amount(.arms))
+            ops += upperArms(body, mask: mask, colours: analysis.colours, value: recipe.amount(.upperArms))
             ops += hips(body, mask: mask, value: recipe.amount(.hips))
             ops += legWidth(body, mask: mask, value: recipe.amount(.legWidth))
             // Hard limits: no move bigger than a small part of the body, no reach beyond it, and
@@ -359,7 +359,7 @@ enum Reshaper {
         }
     }
 
-    private static func waist(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+    private static func waist(_ body: BodyInfo, mask: MaskBitmap?, colours: ColourMap?, value: Double) -> [WarpOp] {
         guard value != 0, let t = torso(body) else { return [] }
         let v = CGFloat(value)
         // The natural waist sits about a third of the way from the hips to the shoulders.
@@ -367,6 +367,33 @@ enum Reshaper {
         let up = CGVector(from: t.hip, to: t.shoulder).normalized
         let across = CGVector(dx: up.dy, dy: -up.dx)
         let typical = (shoulderWidth(body) ?? t.length * 0.7) * 0.4
+        let face = facing(body, mask: mask)
+        if face != 0 {
+            // From the side the waist is the belly in front and the small of the back behind: the belly
+            // is pulled in along its whole height (navel and below), the back a little, so the side
+            // view really gets flatter, not just a dent at one spot.
+            var ops: [WarpOp] = []
+            for (level, share) in [(0.18, 0.8), (0.33, 1.0), (0.48, 0.8)] as [(CGFloat, CGFloat)] {
+                let p = CGPoint(x: t.hip.x + (t.shoulder.x - t.hip.x) * level, y: t.hip.y + (t.shoulder.y - t.hip.y) * level)
+                guard mask?.contains(p) ?? true else { continue }
+                for side in sides(at: p, across: across, mask: mask, maxDistance: t.length * 0.6, typicalHalf: t.length * 0.25) {
+                    let front = side.inward.dx * face < 0
+                    // The outline must be the body's own: a bag, a hand or an arm in front of the belly
+                    // ends before it (its colour changes first), and moving it would drag the bag and
+                    // tear the room behind it. Can't be told (no colours): not moved.
+                    guard let colours, colours.edge(from: p, direction: CGVector(dx: -side.inward.dx, dy: -side.inward.dy),
+                                                    maxDistance: side.half * 0.8, radius: t.length * 0.07) == nil else { continue }
+                    let half = min(side.half, t.length * 0.45)
+                    var outside = half * 0.8
+                    if let gap = gapBeyond(side.edge, CGVector(dx: -side.inward.dx, dy: -side.inward.dy), within: outside * 2.45, mask: mask) {
+                        outside = max(half * 0.25, gap / 2.6)   // an arm hanging in front: it stays
+                    }
+                    ops.append(.pull(side.edge, toward: side.inward, by: -v * half * (front ? 0.3 : 0.1) * share,
+                                     inside: half * 0.6, outside: outside, along: t.length * 0.2))
+                }
+            }
+            return ops
+        }
         return sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.6, typicalHalf: typical).map { side in
             .pull(side.edge, toward: side.inward, by: -v * side.half * 0.2,
                   inside: side.half * 0.5, outside: side.half * 0.9, along: t.length * 0.3)
@@ -390,7 +417,47 @@ enum Reshaper {
         return ops
     }
 
-    private static func arms(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+    /// One side of an arm: the person's outline when it is the arm's own (the arm is free), else
+    /// where the arm's colour ends (an arm in front of the body or against it). `outline` says which:
+    /// against the body the move must stay tight, so the top or the body next to it doesn't bend.
+    /// How far beyond an arm's outline the next part of the person starts (the body behind a gap
+    /// between arm and body), so a move's reach ends before it. Nil: only background out there.
+    private static func gapBeyond(_ edge: CGPoint, _ dir: CGVector, within distance: CGFloat, mask: MaskBitmap?) -> CGFloat? {
+        guard let mask else { return nil }
+        let n = dir.normalized
+        let step = max(1, mask.imageSize.width / CGFloat(mask.width))
+        var d = step * 1.5
+        while d < distance {
+            if mask.contains(CGPoint(x: edge.x + n.dx * d, y: edge.y + n.dy * d)) { return d }
+            d += step
+        }
+        return nil
+    }
+
+    private static func armEdge(_ point: CGPoint, _ dir: CGVector, typical: CGFloat, mask: MaskBitmap?, colours: ColourMap?)
+        -> (half: CGFloat, outline: Bool)? {
+        if let mask, let edge = mask.edge(from: point, direction: dir, maxDistance: typical * 2.4) {
+            let half = hypot(edge.x - point.x, edge.y - point.y)
+            if half > typical * 0.25 {
+                // The outline can be the far side of the body (the arm lies over it): then the arm's
+                // colour ends before it.
+                if let colours, let c = colours.edge(from: point, direction: dir, maxDistance: half * 0.9, radius: typical * 0.25) {
+                    let ch = hypot(c.x - point.x, c.y - point.y)
+                    if ch > typical * 0.3 && ch < half * 0.75 { return (ch, false) }
+                }
+                // Much wider than an arm, and no colour change to show where the arm ends: the outline
+                // is the body's (a sleeve the colour of the top, in front of it). Not moved.
+                return half <= typical * 1.6 ? (half, true) : nil
+            }
+        }
+        if let colours, let c = colours.edge(from: point, direction: dir, maxDistance: typical * 2.2, radius: typical * 0.25) {
+            let half = hypot(c.x - point.x, c.y - point.y)
+            if half > typical * 0.3 { return (half, false) }
+        }
+        return nil
+    }
+
+    private static func arms(_ body: BodyInfo, mask: MaskBitmap?, colours: ColourMap?, value: Double) -> [WarpOp] {
         guard value != 0 else { return [] }
         let v = CGFloat(value)
         let j = body.joints
@@ -431,26 +498,36 @@ enum Reshaper {
             let along = CGVector(from: p, to: q).normalized
             let across = CGVector(dx: along.dy, dy: -along.dx)
             let typical = reference * (upper ? 0.11 : 0.085)
-            for t in (upper ? [0.4, 0.72] : [0.35, 0.7]) as [CGFloat] {
+            // Close samples with overlapping reach, so the arm slims evenly along its length (two far
+            // apart samples left a wavy, squeezed look on the skin between them).
+            for t in (upper ? [0.3, 0.48, 0.66, 0.82] : [0.28, 0.46, 0.64]) as [CGFloat] {
                 let point = CGPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t)
-                // The real outline on each side, when it is near enough to belong to the arm.
-                let found: [CGFloat?] = [-1, 1].map { (sign: CGFloat) -> CGFloat? in
-                    guard let mask else { return nil }
-                    let dir = CGVector(dx: across.dx * sign, dy: across.dy * sign)
-                    guard let edge = mask.edge(from: point, direction: dir, maxDistance: typical * 2.4) else { return nil }
-                    let half = hypot(edge.x - point.x, edge.y - point.y)
-                    return half > typical * 0.25 ? half : nil
+                // Each side of the arm where it really is: its outline, or where its colour ends.
+                // A side that can't be found isn't moved (it would bend the body or the top beside it).
+                let found = ([-1, 1] as [CGFloat]).map { sign in
+                    armEdge(point, CGVector(dx: across.dx * sign, dy: across.dy * sign), typical: typical, mask: mask, colours: colours)
                 }
-                let known = found.compactMap { $0 }
-                let armHalf = known.isEmpty ? typical : min(known.max()!, typical * 1.8)
+                guard found.contains(where: { $0 != nil }) else { continue }
+                // No side of the arm is its own outline (it lies in front of the body): only when the
+                // colour shows both sides, as wide as an arm. One colour change alone can be a seam or
+                // a stripe of the top, and moving it bends the outfit instead of slimming the arm.
+                if !found.contains(where: { $0?.outline == true }) {
+                    guard let a = found[0], let b = found[1], a.half + b.half > typical * 0.9, a.half + b.half < typical * 3.0 else { continue }
+                }
                 for (index, sign) in ([-1, 1] as [CGFloat]).enumerated() {
-                    // The side touching the body (no outline found) moves less, so the body keeps its shape.
-                    let half = found[index].map { min($0, typical * 1.8) } ?? armHalf
-                    let weight: CGFloat = found[index] == nil && !known.isEmpty ? 0.55 : 1
+                    guard let side = found[index] else { continue }
+                    let half = min(side.half, typical * 1.8)
                     let outward = CGVector(dx: across.dx * sign, dy: across.dy * sign)
                     let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
-                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.42 * weight * gentle,
-                                     inside: half * 0.85, outside: half * 1.1, along: length * 0.26))
+                    // Against the body: only the arm's edge moves; the body beside it barely stretches.
+                    // Free, but the body close behind a gap: the move ends before the body.
+                    var outside = half * (side.outline ? 1.1 : 0.5)
+                    if side.outline, let gap = gapBeyond(edge, outward, within: outside * 2.45, mask: mask) {
+                        outside = max(half * 0.3, gap / 2.6)
+                    }
+                    let samples: CGFloat = upper ? 4 : 3
+                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? 0.42 : 0.22) * gentle,
+                                     inside: half * 0.85, outside: outside, along: length * 0.5 / samples))
                 }
             }
         }
@@ -602,7 +679,7 @@ enum Reshaper {
 
     /// The soft back and underside of the upper arm (between shoulder and elbow): only that
     /// contour moves, so the arm keeps its shape and just loses the bulge.
-    private static func upperArms(_ body: BodyInfo, mask: MaskBitmap?, value: Double) -> [WarpOp] {
+    private static func upperArms(_ body: BodyInfo, mask: MaskBitmap?, colours: ColourMap?, value: Double) -> [WarpOp] {
         guard value != 0, let mask else { return [] }
         let v = CGFloat(value)
         let j = body.joints
@@ -638,19 +715,29 @@ enum Reshaper {
             }
             let outward = CGVector(dx: normal.dx * side, dy: normal.dy * side)
             let typical = reference * 0.11
+            var armOps: [WarpOp] = []
+            var onOutline = false
+            // One lone spot found only by colour would dent, not slim; on the arm's own outline it's safe.
+            defer { if armOps.count >= 2 || onOutline { ops += armOps } }
             for (k, weight) in [(CGFloat(0.35), CGFloat(0.8)), (0.55, 1.0), (0.75, 0.75)] {
                 let point = CGPoint(x: sh.x + (el.x - sh.x) * k, y: sh.y + (el.y - sh.y) * k)
                     guard mask.contains(point) else { continue }
-                // The arm's own outline; when hair or the body hides it, a typical arm width (gentler).
-                var half = typical
-                var w = weight * 0.6
-                if let edge = mask.edge(from: point, direction: outward, maxDistance: typical * 2.2) {
-                    let found = hypot(edge.x - point.x, edge.y - point.y)
-                    if found > typical * 0.25 { half = found; w = weight }
+                // The arm's own outline, or where its colour ends (in front of the body); not found: no move.
+                guard let side = armEdge(point, outward, typical: typical, mask: mask, colours: colours) else { continue }
+                if !side.outline {
+                    // Found by colour (in front of the body): the arm's other side must be there too.
+                    guard let other = armEdge(point, CGVector(dx: -outward.dx, dy: -outward.dy), typical: typical, mask: mask, colours: colours),
+                          side.half + other.half > typical * 0.9, side.half + other.half < typical * 3.4 else { continue }
                 }
+                let half = min(side.half, typical * 2.2)
                 let edge = CGPoint(x: point.x + outward.dx * half, y: point.y + outward.dy * half)
-                ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * 0.38 * w,
-                                 inside: half * 0.9, outside: half * 1.0, along: length * 0.22))
+                var outside = half * (side.outline ? 1.0 : 0.4)
+                if side.outline, let gap = gapBeyond(edge, outward, within: outside * 2.45, mask: mask) {
+                    outside = max(half * 0.3, gap / 2.6)
+                }
+                if side.outline { onOutline = true }
+                armOps.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? 0.38 : 0.3) * weight,
+                                 inside: half * 0.9, outside: outside, along: length * 0.22))
             }
         }
         return ops
@@ -782,6 +869,9 @@ extension PhotoAnalysis {
     /// photo (no face, no other people, no visible legs …) are left out.
     /// Faces large enough for make-up, eye colour and the other fine face colour tools.
     var makeupFaces: [FaceInfo] { faces.filter { $0.bounds.width >= 70 } }
+    /// The visible armpits of the people being edited.
+    var armpits: [ArmpitSpot] { bodiesToEdit.flatMap(\.armpits) }
+
     /// Faces whose eyes can be seen (no sunglasses).
     var openEyeFaces: [FaceInfo] { faces.filter { !$0.sunglasses } }
 
@@ -793,6 +883,8 @@ extension PhotoAnalysis {
                 result.insert(feature)
             case .smoothSkin:
                 if !faces.isEmpty { result.insert(feature) }
+            case .evenArmpits:
+                if !armpits.isEmpty { result.insert(feature) }
             case .brightenEyes:
                 if !openEyeFaces.isEmpty { result.insert(feature) }
             case .darkCircles:
@@ -848,7 +940,14 @@ extension PhotoAnalysis {
             case .lipColour, .blush, .blemishes: return "face too small"
             default: return "no face found"
             }
-        case .body: return feature == .lengthenLegs ? "legs not visible" : "not visible enough in this pose"
+        case .body:
+            switch feature {
+            case .evenArmpits: return "arms down or covered, no armpit showing"
+            case .arms, .upperArms: return "arm in front of the body and can't be told apart (same colour), so it's left as is"
+            case .waist: return "waist covered (an arm, a bag or a hand in front), so it's left as is"
+            default: break
+            }
+            return feature == .lengthenLegs ? "legs not visible" : "not visible enough in this pose"
         case .background:
             switch feature {
             case .removePeople: return "no other people"

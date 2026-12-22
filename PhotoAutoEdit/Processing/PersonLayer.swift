@@ -18,9 +18,11 @@ enum PersonLayer {
         let hole = mask.transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
             .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.008)])
             .cropped(to: extent)
-        if neural, let filled = NeuralInpainter.fill(source, hole: hole, protect: nil) {
-            return render(filled, extent: extent)
-        }
+        // Behind a reshape only a thin strip along the outline ever shows. Patches of the real
+        // background (copied, never painted) keep that strip as sharp as the photo; the AI fill
+        // works on a smaller copy of the whole person and came out visibly softer there (measured:
+        // sharpness 0.3–0.8 of the background against 0.6–1.4). So the patch fill, also in the app.
+        _ = neural
         return render(Inpainter.fill(source, hole: hole, protect: nil, avoid: nil), extent: extent)
     }
 
@@ -70,6 +72,11 @@ enum PersonLayer {
             .applyingFilter("CIColorClamp")
             .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.004)])
             .applyingGaussianBlur(sigma: Double(max(1, side * 0.002)))
+            .cropped(to: extent)
+            // Only where the person really was (and their soft edge): real background next to the
+            // uncovered strip stays the photo's own, never the filled plate (that looked blurred).
+            .applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey:
+                mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0012)]).cropped(to: extent)])
             .cropped(to: extent)
         let background = plate.cropped(to: extent)
             .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: gone])

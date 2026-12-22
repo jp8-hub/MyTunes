@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${TMPDIR:-/tmp}/mytune-gate"
 swiftc -O -o "$BIN" "$ROOT"/PhotoAutoEdit/Processing/*.swift "$ROOT"/PhotoAutoEdit/Models/EditRecipe.swift \
   "$ROOT"/Tools/Gate/main.swift 2>&1 | grep -v "^$" || true
-set -- "$ROOT"/PhotoAutoEdit/SelfTest/selftest-*
+set -- "$ROOT"/PhotoAutoEdit/SelfTest/selftest-* "$ROOT"/Tools/Gate/photos/*.jpg
 PRIVATE="$ROOT/../Testfotos-privat"
 if [ -d "$PRIVATE" ]; then
   for f in "$PRIVATE"/*; do case "$f" in *.jpg|*.jpeg|*.JPG|*.JPEG|*.heic|*.HEIC|*.png) set -- "$@" "$f";; esac; done

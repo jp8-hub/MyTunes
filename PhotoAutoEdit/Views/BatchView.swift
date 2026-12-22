@@ -67,6 +67,22 @@ struct BatchView: View {
     /// Bumped when a photo object changes, so the grid redraws.
     @State private var version = 0
     @State private var folder = FileManager.default.temporaryDirectory.appendingPathComponent("MyTune-batch-\(UUID().uuidString)")
+    /// The batch's recipe: MyTune's, plus manual changes the user chose to apply to all photos.
+    @State private var batchRecipe: EditRecipe?
+    /// Manual changes made on one photo, offered for all the others.
+    @State private var offer: ApplyOffer?
+    @State private var applyingAll = false
+    @State private var batchShift: [EditFeature: Double] = [:]
+
+    struct ApplyOffer {
+        var from: UUID
+        var changes: [EditFeature: FeatureSetting]
+        var groups: [String: Bool]
+        var titles: [String]
+        /// Light sliders that MyTune matches to each photo: what the user added or took away.
+        var lightShift: [EditFeature: Double] = [:]
+    }
+
     /// The person who is the user (an id in `people`), once known or confirmed.
     @State private var meID: Int?
 
@@ -94,7 +110,7 @@ struct BatchView: View {
             .padding()
         }
         .overlay(alignment: .topTrailing) {
-            WorkingBadge(label: phase == .scanning ? "Looking…" : phase == .editing ? "Applying…" : isSaving ? "Saving…" : nil)
+            WorkingBadge(label: phase == .scanning ? "Looking…" : phase == .editing || applyingAll ? "Applying…" : isSaving ? "Saving…" : nil)
                 .padding(12)
                 .allowsHitTesting(false)
         }
@@ -370,6 +386,9 @@ struct BatchView: View {
             Text(meID != nil ? "The ring shows where MyTune found \(myName == "You" ? "you" : myName). Hold a photo to see the original. Tap it to fine-tune."
                              : "Hold a photo to see the original. Tap it to fine-tune.")
                 .font(.footnote).foregroundStyle(.secondary)
+            if let offer, photos.count > 1 {
+                applyCard(offer)
+            }
             grid
             if photos.contains(where: { $0.edited == nil }) {
                 Text("Some photos couldn't be opened and were skipped.").font(.footnote).foregroundStyle(.secondary)
@@ -386,6 +405,119 @@ struct BatchView: View {
                 .buttonStyle(SecondaryButtonStyle())
             }
         }
+    }
+
+    /// "Apply to all": the changes made by hand on one photo, for every other photo of the batch.
+    private func applyCard(_ offer: ApplyOffer) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(spacing: Theme.Space.s) {
+                Image(systemName: "square.stack.3d.down.right").foregroundStyle(Theme.blush)
+                Text("Use these changes on all photos?").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+            }
+            Text(offer.titles.prefix(4).joined(separator: ", ") + (offer.titles.count > 4 ? " and \(offer.titles.count - 4) more" : "") +
+                 ". Face and body changes go only to " + (myName == "You" ? "you" : myName) + "; each photo is checked on its own, the background never bends.")
+                .font(.footnote).foregroundStyle(Theme.muted)
+            HStack {
+                Button { Task { await applyToAll(offer) } } label: {
+                    Label(applyingAll ? "Applying… \(progress) of \(photos.count - 1)" : "Apply to all", systemImage: "checkmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PrimaryButtonStyle()).disabled(applyingAll)
+                Button("Not now") { withAnimation { self.offer = nil } }
+                    .buttonStyle(SecondaryButtonStyle()).disabled(applyingAll)
+            }
+        }
+        .padding(Theme.Space.m)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.blush.opacity(0.08)))
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// What the user changed by hand in the editor (sliders, switches and whole groups), compared
+    /// with the batch's recipe. Brushes and crops belong to that one photo and are not carried over.
+    private static func manualChanges(_ edited: EditRecipe, from base: EditRecipe) -> ApplyOffer? {
+        var changes: [EditFeature: FeatureSetting] = [:]
+        for feature in EditFeature.allCases where feature != .removePeople {
+            let a = base[feature], b = edited[feature]
+            if a.enabled != b.enabled || abs(a.amount - b.amount) >= 0.03 { changes[feature] = b }
+        }
+        var groups: [String: Bool] = [:]
+        for group in EditGroup.allCases where base.isGroupEnabled(group) != edited.isGroupEnabled(group) {
+            groups[group.rawValue] = edited.isGroupEnabled(group)
+        }
+        guard !changes.isEmpty || !groups.isEmpty else { return nil }
+        // The light sliders are matched to each photo's own light: the change is carried, not the number.
+        var shift: [EditFeature: Double] = [:]
+        if base.lookTarget != nil {
+            for feature in LookTarget.features where changes[feature] != nil && base[feature].enabled && edited[feature].enabled {
+                shift[feature] = edited[feature].amount - base[feature].amount
+                changes[feature] = nil
+            }
+        }
+        let titles = EditGroup.allCases.filter { groups[$0.rawValue] != nil }.map { "\($0.title) \(groups[$0.rawValue]! ? "on" : "off")" }
+            + EditFeature.allCases.filter { changes[$0] != nil }.map(\.title)
+        return ApplyOffer(from: UUID(), changes: changes, groups: groups, titles: titles, lightShift: shift)
+    }
+
+    private static func merged(_ base: EditRecipe, _ offer: ApplyOffer) -> EditRecipe {
+        var recipe = base
+        for (feature, setting) in offer.changes { recipe[feature] = setting }
+        for (group, on) in offer.groups { recipe.groupEnabled[group] = on }
+        return recipe
+    }
+
+    /// Re-edits every other photo with the changes, one at a time (memory stays low). Each photo
+    /// gets its own analysis and safety checks: only the chosen person's face and body are changed,
+    /// a shape that would bend the background is held back there, exactly as in the first pass.
+    private func applyToAll(_ offer: ApplyOffer) async {
+        applyingAll = true
+        progress = 0
+        let newRecipe = Self.merged(batchRecipe ?? recipe, offer)
+        batchRecipe = newRecipe
+        for (feature, shift) in offer.lightShift { batchShift[feature, default: 0] += shift }
+        let totalShift = batchShift
+        for (index, photo) in photos.enumerated() where photo.id != offer.from {
+            if cancelled { break }
+            if let session = photo.session {
+                // Fine-tuned before: the changes on top of that photo's own edits (its brushes stay).
+                var own = session.recipe
+                for (feature, setting) in offer.changes { own[feature] = setting }
+                for (group, on) in offer.groups { own.groupEnabled[group] = on }
+                for (feature, shift) in offer.lightShift {
+                    own[feature] = FeatureSetting(enabled: true, amount: min(1, max(-1, own[feature].amount + shift)), option: own[feature].option)
+                }
+                session.recipe = own
+                let image = await session.renderFullSizeImage()
+                if let image {
+                    let folder = folder, origin = photo.origin, crop = session.crop.isCropped ? session.crop.rect : nil
+                    if let old = photo.edited { try? FileManager.default.removeItem(at: old) }
+                    let url = await Task.detached(priority: .userInitiated) {
+                        PhotoExport.write(image, origin: origin, crop: crop, to: folder, name: String(format: "MyTune-%02d-tuned", index + 1))
+                    }.value
+                    if let url { photo.edited = url; photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360) }
+                }
+            } else if let original = photo.original, let image = UIImage(contentsOfFile: original.path) {
+                let folder = folder, origin = photo.origin, focus = centres(for: photo), shift = totalShift
+                let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                    autoreleasepool {
+                        guard let cg = image.cgImage else { return nil }
+                        let result = AutoEditor.edit(cg, recipe: newRecipe, focusCentres: focus, lightShift: shift)
+                        guard let out = PhotoEditor.context.createCGImage(result.image, from: result.image.extent, format: .RGBA8,
+                                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
+                        return PhotoExport.write(out, origin: origin, to: folder, name: String(format: "MyTune-%02d-all", index + 1))
+                    }
+                }.value
+                if let url {
+                    if let old = photo.edited, old != url { try? FileManager.default.removeItem(at: old) }
+                    photo.edited = url
+                    photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
+                }
+            }
+            progress += 1
+            version += 1
+        }
+        applyingAll = false
+        withAnimation { self.offer = nil }
+        Haptics.done()
     }
 
     // MARK: Work
@@ -528,6 +660,10 @@ struct BatchView: View {
                 photo.edited = url
                 photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
                 version += 1   // redraw the grid
+            }
+            if photos.count > 1, let session = photo.session, var found = Self.manualChanges(session.recipe, from: session.autoRecipe ?? batchRecipe ?? recipe) {
+                found.from = photo.id
+                withAnimation { offer = found }
             }
         }
         fineTuning = nil

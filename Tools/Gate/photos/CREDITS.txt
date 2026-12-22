@@ -1,0 +1,6 @@
+Gate-only test photos (not in the app). Free licences from Wikimedia Commons.
+
+gate-armpit.jpg (resized):
+  "ColognePride 2024-Freitag-Hauptbühne-2050-Cat Ballou-9755.jpg"
+  https://commons.wikimedia.org/wiki/File:ColognePride_2024-Freitag-Hauptb%C3%BChne-2050-Cat_Ballou-9755.jpg
+  Licence: CC BY-SA 4.0 (see the file page for the author)

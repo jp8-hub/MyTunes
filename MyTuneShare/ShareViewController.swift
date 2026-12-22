@@ -74,6 +74,7 @@ final class ShareViewController: UIViewController {
     private func start() {
         SharedStore.trace("share: opened, items \((extensionContext?.inputItems.count) ?? 0)")
         guard let recipe = SharedStore.recipeForNewPhoto() else {
+            SharedStore.trace("share: no tune yet")
             status.text = "Set up MyTune in the app first: edit your 3 test photos, then your tune works here too."
             closeButton.configuration?.title = "OK"
             return
@@ -82,10 +83,12 @@ final class ShareViewController: UIViewController {
             .flatMap { $0.attachments ?? [] }
             .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
         guard !providers.isEmpty else {
+            SharedStore.trace("share: no image in the shared items")
             status.text = "No photo to edit here."
             closeButton.configuration?.title = "OK"
             return
         }
+        SharedStore.trace("share: tune ok, photos \(providers.count), memory \(SharedStore.memoryMB) MB")
         spinner.startAnimating()
         let total = min(providers.count, 30)
         work = Task { @MainActor in
@@ -98,48 +101,25 @@ final class ShareViewController: UIViewController {
             for (index, provider) in providers.prefix(total).enumerated() {
                 if Task.isCancelled { return }
                 status.text = total == 1 ? "Applying your tune…" : "Applying your tune… \(index + 1) of \(total)"
-                // A Live Photo stays live: face, make-up and light on the photo and on every movie frame.
-                if let live = await Self.copyLive(provider, into: folder, name: "live-\(index)") {
-                    let out = folder.appendingPathComponent("MyTune-\(index + 1).jpg")
-                    let movie = folder.appendingPathComponent("MyTune-\(index + 1).mov")
-                    let liveRecipe = LiveTune.liveRecipe(recipe).recipe
-                    let still = await Task.detached(priority: .userInitiated) {
-                        autoreleasepool { () -> OneStep.Result? in
-                            guard let result = OneStep.edit(live.photo, recipe: liveRecipe, mine: mine, notMine: notMine,
-                                                            editMainPerson: false, maxSide: 3024),
-                                  OneStep.writeJPEG(result.image, like: live.photo, to: out) else { return nil }
-                            return result
-                        }
-                    }.value
-                    if let still {
-                        preview.image = UIImage(cgImage: still.image); preview.isHidden = false
-                        let label = status.text ?? ""
-                        do {
-                            try await LiveExport.renderMovie(live.video, keyAnalysis: still.analysis, keyImage: CIImage(cgImage: still.preview),
-                                                             recipe: still.recipe, to: movie, progress: { p in
-                                Task { @MainActor in self.status.text = "\(label) Live \(Int(p * 100)) %" } })
-                            if let id = live.identifier { _ = LiveExport.stamp(id, into: out) }
-                            lives.append((out, movie))
-                        } catch {
-                            // The movie couldn't be made: the tuned photo is saved as a still.
-                            files.append(out)
-                        }
-                    }
-                    try? FileManager.default.removeItem(at: live.photo); try? FileManager.default.removeItem(at: live.video)
+                // A Live Photo is tuned as a still photo here (its full tune, body too): the share
+                // sheet gives an extension too little memory to remake the movie safely.
+                guard let original = await Self.copy(provider, into: folder, name: "in-\(index)") else {
+                    SharedStore.trace("share: photo \(index + 1) could not be read, types \(provider.registeredTypeIdentifiers.count)")
                     continue
                 }
-                guard let original = await Self.copy(provider, into: folder, name: "in-\(index)") else { continue }
+                SharedStore.trace("share: photo \(index + 1) read (\(original.pathExtension)), memory \(SharedStore.memoryMB) MB")
                 let out = folder.appendingPathComponent("MyTune-\(index + 1).jpg")
                 let thumb: UIImage? = await Task.detached(priority: .userInitiated) {
                     autoreleasepool { () -> UIImage? in
-                        // 3024 px: full phone quality, within the share sheet's memory.
+                        // 2048 px: sharp on any screen and safely within the share sheet's small memory.
                         guard let result = OneStep.edit(original, recipe: recipe, mine: mine, notMine: notMine,
-                                                        editMainPerson: false, maxSide: 3024),
+                                                        editMainPerson: false, maxSide: Self.workingSide, analysisSide: 1024),
                               OneStep.writeJPEG(result.image, like: original, to: out) else { return nil }
                         return OneStep.load(out, maxSide: 900).map { UIImage(cgImage: $0) }
                     }
                 }.value
                 try? FileManager.default.removeItem(at: original)
+                SharedStore.trace("share: photo \(index + 1) \(thumb != nil ? "tuned" : "FAILED"), memory \(SharedStore.memoryMB) MB")
                 if let thumb {
                     files.append(out)
                     preview.image = thumb
@@ -171,6 +151,10 @@ final class ShareViewController: UIViewController {
             }
         }
     }
+
+    /// The share sheet gives an extension only about 120 MB: 2048 px (sharp on any screen), or 1600 px
+    /// when the extension already uses a lot.
+    private static var workingSide: CGFloat { SharedStore.memoryMB > 60 ? 1600 : 2048 }
 
     /// A shared Live Photo's photo and movie, as files of our own.
     private static func copyLive(_ provider: NSItemProvider, into folder: URL, name: String) async -> LiveFiles? {

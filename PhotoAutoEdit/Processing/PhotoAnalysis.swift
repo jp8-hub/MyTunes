@@ -23,6 +23,8 @@ struct FaceInfo {
 /// Body joints in image pixels (bottom-left origin).
 struct BodyInfo {
     var joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
+    /// Armpits that can be seen (arm lifted, bare skin), for "Even armpits".
+    var armpits: [ArmpitSpot] = []
 
     /// Shoulders or hips were found, so body edits have something to hold on to.
     var hasTorso: Bool {
@@ -117,6 +119,8 @@ struct PhotoAnalysis {
     var personMask: CIImage?
     /// The same person mask, in memory, for finding body outlines.
     var personBitmap: MaskBitmap?
+    /// A small copy of the colours (where an arm in front of the body ends).
+    var colours: ColourMap?
     /// How far the horizon is tilted, in radians, when a horizon was found.
     var horizonAngle: Double?
     /// The main person (white) and everyone else (white), each at image size.
@@ -141,7 +145,8 @@ struct PhotoAnalysis {
         let poseRequest = VNDetectHumanBodyPoseRequest()
         let horizonRequest = VNDetectHorizonRequest()
         let segmentationRequest = VNGeneratePersonSegmentationRequest()
-        segmentationRequest.qualityLevel = .accurate
+        // The share sheet gives very little memory: the balanced outline there (still good at 1024 px).
+        segmentationRequest.qualityLevel = Bundle.main.bundleIdentifier?.hasSuffix(".share") == true ? .balanced : .accurate
         segmentationRequest.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let instanceRequest = VNGeneratePersonInstanceMaskRequest()
 
@@ -168,6 +173,11 @@ struct PhotoAnalysis {
             result.splitPeople(people, handler: handler)
         }
         result.findMissed(in: cgImage)
+        result.colours = ColourMap(cgImage)
+        let picture = CIImage(cgImage: cgImage)
+        for i in result.bodies.indices {
+            result.bodies[i].armpits = Armpits.find(result.bodies[i], faces: result.faces, in: picture)
+        }
         return result
     }
 
@@ -417,8 +427,10 @@ extension PhotoAnalysis {
         result.bodies = bodies.map { body in
             var b = body
             b.joints = body.joints.mapValues { $0.applying(t) }
+            b.armpits = body.armpits.map { ArmpitSpot(centre: $0.centre.applying(t), radius: $0.radius * abs(t.a), skin: $0.skin) }
             return b
         }
+        result.colours = nil   // moved frames: the colours no longer line up
         result.personMask = personMask?.transformed(by: t).cropped(to: frame)
         result.mainPersonMask = mainPersonMask?.transformed(by: t).cropped(to: frame)
         result.otherPeopleMask = otherPeopleMask?.transformed(by: t).cropped(to: frame)
@@ -433,6 +445,7 @@ extension PhotoAnalysis {
         result.bodies = bodies.map { body in
             var b = body
             b.joints = body.joints.mapValues { $0.applying(t) }
+            b.armpits = body.armpits.map { ArmpitSpot(centre: $0.centre.applying(t), radius: $0.radius * abs(t.a), skin: $0.skin) }
             return b
         }
         result.personMask = personMask?.scaled(to: result.size)
@@ -449,6 +462,7 @@ extension PhotoAnalysis {
             b.imageSize = result.size
             return b
         }
+        result.colours?.imageSize = result.size
         return result
     }
 }

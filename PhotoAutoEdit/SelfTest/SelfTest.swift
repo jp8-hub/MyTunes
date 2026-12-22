@@ -244,6 +244,21 @@ enum SelfTest {
                                   detail: String(format: "%@ px, recognized %@, extra memory %.0f MB, %.1f s",
                                                  result.map { "\($0.image.width)x\($0.image.height)" } ?? "none",
                                                  result?.recognized == true ? "yes" : "no", used, -started.timeIntervalSinceNow)))
+                // The share sheet's way (much less memory there): 2048 px, analysis at 1024.
+                do {
+                    let before = footprintMB()
+                    var peak = before
+                    let sampler = Task.detached { while !Task.isCancelled { peak = max(peak, footprintMB()); try? await Task.sleep(nanoseconds: 10_000_000) } }
+                    let started = Date()
+                    let shared = OneStep.edit(file, recipe: recipe, mine: me.map { [$0] } ?? [], notMine: [], editMainPerson: false,
+                                              maxSide: 2048, analysisSide: 1024)
+                    sampler.cancel()
+                    let used = peak - before
+                    out.append(Result(name: "Share sheet 48 MP one-step edit", passed: shared != nil && used < 90,
+                                      detail: String(format: "%@ px, recognized %@, extra memory %.0f MB, %.1f s",
+                                                     shared.map { "\($0.image.width)x\($0.image.height)" } ?? "none",
+                                                     shared?.recognized == true ? "yes" : "no", used, -started.timeIntervalSinceNow)))
+                }
                 if let result {
                     let out2 = folder.appendingPathComponent("48mp-out.jpg")
                     out.append(Result(name: "Photos extension writes its JPEG", passed: OneStep.writeJPEG(result.image, like: file, to: out2),

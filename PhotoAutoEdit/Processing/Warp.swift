@@ -248,8 +248,11 @@ enum Warper {
                         let b = px * tx + py * ty
                         let reach = a > 0 ? inside : outside
                         let e = (a * a) / (2 * reach * reach) + (b * b) / (2 * along * along)
-                        if e < 9 {
-                            let f = s * expf(-e)
+                        // A bell like exp(-e) near the edge, but it ends (at 2.45 reaches): the top, the
+                        // body or the room a little further away doesn't move at all.
+                        if e < 3 {
+                            let q = 1 - e / 3
+                            let f = s * q * q * q
                             dx[index] -= nx * f
                             dy[index] -= ny * f
                         }
