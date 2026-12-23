@@ -152,10 +152,13 @@ struct PhotoAnalysis {
         segmentationRequest.qualityLevel = Bundle.main.bundleIdentifier?.hasSuffix(".share") == true ? .balanced : .accurate
         segmentationRequest.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let instanceRequest = VNGeneratePersonInstanceMaskRequest()
+        // Hands: where the wrists really are (the body pose often puts them halfway up the forearm).
+        let handRequest = VNDetectHumanHandPoseRequest()
+        handRequest.maximumHandCount = 6
 
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
         // Each request runs on its own so one failure doesn't stop the others.
-        for request in [faceRequest, poseRequest, horizonRequest, segmentationRequest, instanceRequest] as [VNRequest] {
+        for request in [faceRequest, poseRequest, horizonRequest, segmentationRequest, instanceRequest, handRequest] as [VNRequest] {
             do { try handler.perform([request]) } catch { Diag.error("Vision \(type(of: request))", error) }
         }
 
@@ -164,6 +167,11 @@ struct PhotoAnalysis {
         }
         for i in result.faces.indices { result.faces[i].sunglasses = Self.wearsSunglasses(result.faces[i], in: cgImage) }
         result.bodies = (poseRequest.results ?? []).map { bodyInfo($0, cropSize: size) { $0 } }
+        let handWrists: [CGPoint] = (handRequest.results ?? []).compactMap { hand in
+            guard let w = try? hand.recognizedPoint(.wrist), w.confidence > 0.3 else { return nil }
+            return VNImagePointForNormalizedPoint(w.location, Int(size.width), Int(size.height))
+        }
+        for i in result.bodies.indices { result.bodies[i].adoptHandWrists(handWrists) }
 
         result.horizonAngle = horizonRequest.results?.first.map { Double($0.angle) }
 
@@ -177,6 +185,13 @@ struct PhotoAnalysis {
         }
         result.findMissed(in: cgImage)
         result.colours = ColourMap(cgImage)
+        // Forearms and hands the cut-out lost (on a light sofa, against a busy wall) are added back
+        // from the pose, so reshaping an arm moves all of it.
+        if let bitmap = result.personBitmap, ProcessInfo.processInfo.environment["NOARMMASK"] == nil {
+            let completed = bitmap.completingArms(of: result.bodies, colours: result.colours)
+            result.personBitmap = completed
+            result.personMask = completed.ciImage.scaled(to: size)
+        }
         let picture = CIImage(cgImage: cgImage)
         for i in result.bodies.indices {
             result.bodies[i].armpits = Armpits.find(result.bodies[i], faces: result.faces, in: picture)
