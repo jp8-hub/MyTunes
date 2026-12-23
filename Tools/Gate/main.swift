@@ -307,6 +307,25 @@ func checkSharp(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) ->
     return String(format: "sharp %.0f%%/%.0f%% (%d)", median * 100, low * 100, ratios.count)
 }
 
+/// Background: a slimmer waist, hips, arms and shoulders together must never leave a visible seam,
+/// band or blob in the background beside the body (the quality check eases the slimming until none
+/// shows). Also reports how much slimming was kept, so a photo that loses it all is noticed.
+func checkSeam(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard analysis.personBitmap != nil else { return nil }
+    var r = recipe(nil, 0)
+    for (feature, amount) in [(EditFeature.waist, -0.6), (.hips, -0.6), (.arms, -0.6), (.shoulders, -0.4)] {
+        r[feature] = FeatureSetting(enabled: true, amount: amount)
+    }
+    guard !Reshaper.plan(for: analysis, recipe: r).isEmpty else { return nil }
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis)
+    PersonLayer.lastSeam = 0; PersonLayer.lastEase = 1
+    _ = PhotoEditor.render(source, analysis: analysis, recipe: r, cleanPlate: plate)
+    let seam = PersonLayer.lastSeam, ease = PersonLayer.lastEase
+    checks += 1
+    if seam > PersonLayer.seamLimit { failures.append(String(format: "%@ background: seam beside the slimmer body %.1f (limit %.0f)", name, seam, PersonLayer.seamLimit)) }
+    return String(format: "seam %.1f, slimming kept %.0f%%", seam, ease * 100)
+}
+
 /// Sunglasses: faces in the sunglasses photos are found to wear them, no one else is, and no eye tool
 /// paints onto the lenses.
 func checkSunglasses(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
@@ -686,6 +705,7 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     if let pitLine = checkArmpits(name, source, analysis) { extras.append(pitLine) }
     if let skinLine = checkSkin(name, source, analysis) { extras.append(skinLine) }
     if let sharpLine = checkSharp(name, source, analysis) { extras.append(sharpLine) }
+    if let seamLine = checkSeam(name, source, analysis) { extras.append(seamLine) }
     if let headLine = checkHead(name, source, analysis) { extras.append(headLine) }
     if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
     extras.append(checkTones(name, source, analysis))
