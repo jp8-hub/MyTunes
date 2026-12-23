@@ -307,7 +307,7 @@ enum Warper {
                         guard let mask else {
                             // Free moves (Reshape by hand): read at the pixel centre (+0.5, no half-pixel blend
                             // of two pixels) with a sharper cubic read, so pushed parts stay as crisp as the photo.
-                            sampleBicubic(src, width: w, height: h, x: sx + 0.5, y: sy + 0.5, into: dst, at: o)
+                            sampleLanczos(src, width: w, height: h, x: sx + 0.5, y: sy + 0.5, into: dst, at: o)
                             continue
                         }
                         // How much of a person lands here, and whether a person was here before. The AI
@@ -452,6 +452,40 @@ enum Warper {
             let bottom = Float(src[i01 + c]) * (1 - tx) + Float(src[i11 + c]) * tx
             out[c] = top * (1 - ty) + bottom * ty
         }
+    }
+
+    /// Lanczos (3 lobes) read: the sharpest clean read between pixels, so moved skin, hair and
+    /// lashes keep the photo's own detail instead of going soft (a cubic read loses a little each time).
+    @inline(__always)
+    static func sampleLanczos(_ src: UnsafeBufferPointer<UInt8>, width w: Int, height h: Int,
+                              x: Float, y: Float, into dst: UnsafeMutableBufferPointer<UInt8>, at o: Int) {
+        let fx = min(max(x - 0.5, 0), Float(w - 1))
+        let fy = min(max(y - 0.5, 0), Float(h - 1))
+        let x0 = Int(fx), y0 = Int(fy)
+        let tx = fx - Float(x0), ty = fy - Float(y0)
+        @inline(__always) func lanczos(_ d: Float) -> Float {
+            let a = abs(d)
+            if a < 1e-5 { return 1 }
+            if a >= 3 { return 0 }
+            let p = Float.pi * a
+            return 3 * sin(p) * sin(p / 3) / (p * p)
+        }
+        var wx = SIMD8<Float>(repeating: 0), wy = SIMD8<Float>(repeating: 0)
+        for i in 0..<6 { wx[i] = lanczos(Float(i - 2) - tx); wy[i] = lanczos(Float(i - 2) - ty) }
+        wx /= wx.sum(); wy /= wy.sum()
+        var acc = SIMD4<Float>(repeating: 0)
+        for j in 0..<6 {
+            let yy = min(max(y0 - 2 + j, 0), h - 1)
+            var row = SIMD4<Float>(repeating: 0)
+            for i in 0..<6 {
+                let xx = min(max(x0 - 2 + i, 0), w - 1)
+                let p = (yy * w + xx) * 4
+                row += SIMD4<Float>(Float(src[p]), Float(src[p + 1]), Float(src[p + 2]), Float(src[p + 3])) * wx[i]
+            }
+            acc += row * wy[j]
+        }
+        dst[o] = UInt8(min(255, max(0, acc[0] + 0.5))); dst[o + 1] = UInt8(min(255, max(0, acc[1] + 0.5)))
+        dst[o + 2] = UInt8(min(255, max(0, acc[2] + 0.5))); dst[o + 3] = UInt8(min(255, max(0, acc[3] + 0.5)))
     }
 
     /// Catmull-Rom (cubic) read: keeps edges and fine texture sharp where bilinear softens them.

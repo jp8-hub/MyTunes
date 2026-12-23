@@ -169,6 +169,11 @@ final class EditSession: ObservableObject, Identifiable {
     private var isRestoring = false
     private var recordTask: Task<Void, Never>?
     @Published private(set) var preview: UIImage?
+    /// The current edit at (nearly) full resolution, made once the edits rest: the editor shows it
+    /// instead of the 1600 px preview, so zooming in and comparing with the original show the real,
+    /// sharp result (the preview alone looked softer than the original, though the saved photo isn't).
+    @Published private(set) var detail: UIImage?
+    private var detailTask: Task<Void, Never>?
     @Published private(set) var isAnalyzing = true
     @Published private(set) var isRendering = false
     @Published private(set) var isErasing = false
@@ -673,6 +678,8 @@ final class EditSession: ObservableObject, Identifiable {
     private func scheduleRender() {
         guard analysis != nil else { return }
         generation += 1
+        detailTask?.cancel()
+        detail = nil
         renderDraft()
         renderTask?.cancel()
         let wanted = generation
@@ -773,6 +780,7 @@ final class EditSession: ObservableObject, Identifiable {
         shownGeneration = wanted
         shownIsSharp = true
         if wanted == generation {
+            scheduleDetail(generation: wanted)
             isRendering = false
             workLabel = "Applying…"
             if tapWhenDone && !isErasing { tapWhenDone = false; Haptics.done() }
@@ -788,9 +796,25 @@ final class EditSession: ObservableObject, Identifiable {
         return UIImage(cgImage: cg)
     }
 
-    func renderFullSizeImage() async -> CGImage? {
-        let recipe = recipe, crop = crop, smooth = smoothStrokes, pushes = pushes
-        guard let analysis, let source = CIImage(image: original) else { return nil }
+    private func scheduleDetail(generation wanted: Int) {
+        detailTask?.cancel()
+        detailTask = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, wanted == self.generation else { return }
+            guard let cg = await self.renderFullSizeImage(maxSide: 2800, cropped: false) else { return }
+            guard !Task.isCancelled, wanted == self.generation else { return }
+            self.detail = UIImage(cgImage: cg)
+        }
+    }
+
+    func renderFullSizeImage(maxSide: CGFloat? = nil, cropped: Bool = true) async -> CGImage? {
+        let recipe = recipe, crop = cropped ? crop : CropSettings(), smooth = smoothStrokes, pushes = pushes
+        guard let analysis, var source = CIImage(image: original) else { return nil }
+        if let maxSide, max(source.extent.width, source.extent.height) > maxSide {
+            let k = maxSide / max(source.extent.width, source.extent.height)
+            source = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
+            source = source.cropped(to: source.extent.integral)
+        }
         let preview = previewSource, erased = erasedSource, plate = cleanPlate
         return await Task.detached(priority: .userInitiated) { () -> CGImage? in
             autoreleasepool {

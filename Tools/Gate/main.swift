@@ -260,6 +260,53 @@ func checkSkin(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> 
     return String(format: "brush %.2f->%.2f, skin %.2f->%.2f, eyes %.1f", t0, t1, before, after, eyes)
 }
 
+/// Sharpness: several face and body sliders together at everyday values. Where the photo changed on
+/// the person, it must keep its fine detail (skin texture, lashes, hair, fabric): never go soft.
+func checkSharp(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard let f = analysis.faces.max(by: { $0.bounds.width < $1.bounds.width }), f.bounds.width >= 60,
+          let mask = analysis.personBitmap else { return nil }
+    var r = recipe(nil, 0)
+    // (Bigger eyes are left out: enlarging spreads detail by its nature, not by a soft read. Smooth
+    // skin is left out too: evening skin is its job; its own check keeps the eyes sharp.)
+    for (feature, amount) in [(EditFeature.faceWidth, -0.4), (.jawline, 0.4), (.noseWidth, -0.3), (.chin, -0.3),
+                              (.waist, -0.4), (.arms, -0.4), (.shoulders, -0.3)] {
+        r[feature] = FeatureSetting(enabled: true, amount: amount)
+    }
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis)
+    let edited = PhotoEditor.render(source, analysis: analysis, recipe: r, cleanPlate: plate)
+    func fine(_ img: CIImage, _ rc: CGRect) -> Double { meanDiff(img, img.clampedToExtent().applyingGaussianBlur(sigma: 1).cropped(to: img.extent), rc) }
+    var ratios: [Double] = []
+    let t: CGFloat = max(64, f.bounds.width * 0.25)   // big enough that a moved edge stays in its tile
+    let W = Int(source.extent.width), H = Int(source.extent.height)
+    var y = source.extent.minY
+    while y + t <= source.extent.maxY {
+        var x = source.extent.minX
+        while x + t <= source.extent.maxX {
+            let rc = CGRect(x: x, y: y, width: t, height: t)
+            // Well inside the person (not near the outline, where a slimmer body shows background instead).
+            let inside = [(-0.6, -0.6), (1.6, -0.6), (-0.6, 1.6), (1.6, 1.6), (0.5, 0.5), (-0.6, 0.5), (1.6, 0.5), (0.5, -0.6), (0.5, 1.6)].allSatisfy { (u, v) in
+                mask.sample(x: Float(x + t * u), y: Float(CGFloat(H) - (y + t * v)), imageWidth: W, imageHeight: H) > 0.9 }
+            if inside {
+                let before = fine(source, rc)
+                if before > 1.2, meanDiff(source, edited, rc) > 0.3 {
+                    ratios.append(fine(edited, rc) / before)
+                    if ProcessInfo.processInfo.environment["SHARPDBG"] != nil, ratios.last! < 0.6 { print("soft tile", Int(rc.minX), Int(rc.minY), Int(t), String(format: "%.2f %.2f", before, ratios.last!)) }
+                }
+            }
+            x += t
+        }
+        y += t
+    }
+    guard ratios.count >= 4 else { return nil }
+    ratios.sort()
+    let median = ratios[ratios.count / 2], low = ratios[ratios.count / 10]
+    checks += 1
+    // With few tiles, one pattern edge that moved out of its tile is no blur: looser there.
+    let enough = ratios.count >= 10
+    if median < (enough ? 0.95 : 0.85) || (enough && low < 0.8) { failures.append(String(format: "%@ sharpness: edited parts keep %.0f%% of their detail (worst tenth %.0f%%)", name, median * 100, low * 100)) }
+    return String(format: "sharp %.0f%%/%.0f%% (%d)", median * 100, low * 100, ratios.count)
+}
+
 /// Sunglasses: faces in the sunglasses photos are found to wear them, no one else is, and no eye tool
 /// paints onto the lenses.
 func checkSunglasses(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
@@ -638,6 +685,7 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     extras.append(checkRealShape(name, source, analysis))
     if let pitLine = checkArmpits(name, source, analysis) { extras.append(pitLine) }
     if let skinLine = checkSkin(name, source, analysis) { extras.append(skinLine) }
+    if let sharpLine = checkSharp(name, source, analysis) { extras.append(sharpLine) }
     if let headLine = checkHead(name, source, analysis) { extras.append(headLine) }
     if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
     extras.append(checkTones(name, source, analysis))

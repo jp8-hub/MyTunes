@@ -26,6 +26,45 @@ enum PersonLayer {
         return render(Inpainter.fill(source, hole: hole, protect: nil, avoid: nil), extent: extent)
     }
 
+    /// The copied patches come from elsewhere in the photo, often a little lighter or darker than the
+    /// background right next to the person: a slimmer outline then showed a pale (or dark) strip
+    /// along the old outline. Inside `area` (the uncovered strip) the fill's brightness and colour are
+    /// pulled to the real background that stays visible right beside it (`around`), smoothly, so
+    /// the copied texture stays as it is and the strip has no seam.
+    static func matching(_ plate: CIImage, to photo: CIImage, area: CIImage, around: CIImage) -> CIImage {
+        let extent = photo.extent
+        let side = max(extent.width, extent.height)
+        let sigma = Double(max(2, side * 0.005))
+        func times(_ a: CIImage, _ m: CIImage) -> CIImage {
+            a.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: m]).cropped(to: extent)
+        }
+        // Worked out on a small copy (smooth by nature, no seams between render tiles), then scaled up.
+        let k = min(1, 640 / side)
+        func soft(_ a: CIImage) -> CIImage {
+            let small = a.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
+            let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: sigma * Double(k)).cropped(to: small.extent)
+            return blurred.clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: 1 / k, y: 1 / k))
+                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .cropped(to: extent)
+        }
+        let outside = soft(times(photo, around)), outsideWeight = soft(around)
+        let inside = soft(times(plate, area)), insideWeight = soft(area)
+        guard let kernel = matchKernel,
+              let fixed = kernel.apply(extent: extent, arguments: [plate, outside, outsideWeight, inside, insideWeight, area]) else { return plate }
+        return fixed
+    }
+
+    private static let matchKernel = CIColorKernel(source: """
+        kernel vec4 matchFill(__sample plate, __sample a, __sample ra, __sample p, __sample rp, __sample h) {
+            vec3 around = a.rgb / max(ra.r, 0.001);
+            vec3 fill = p.rgb / max(rp.r, 0.001);
+            float w = clamp(ra.r * 5.0, 0.0, 1.0) * clamp(rp.r * 5.0, 0.0, 1.0) + 0.0 * h.r;
+            return vec4(max(plate.rgb + w * (around - fill), vec3(0.0)), plate.a);
+        }
+        """)
+
     private static func render(_ image: CIImage, extent: CGRect) -> CIImage? {
         guard let cg = PhotoEditor.context.createCGImage(image, from: extent, format: .RGBA8,
                                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
@@ -78,7 +117,17 @@ enum PersonLayer {
             .applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey:
                 mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0012)]).cropped(to: extent)])
             .cropped(to: extent)
-        let background = plate.cropped(to: extent)
+        // The real background that stays visible right beside the uncovered strip (never the person).
+        let personNow = mask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: movedMask])
+            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0015)])
+            .cropped(to: extent)
+        let ring = gone.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey:
+                gone.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.006)]).cropped(to: extent)])
+            .applyingFilter("CIColorClamp").cropped(to: extent)   // wider − strip
+        let beside = personNow.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: ring])
+            .applyingFilter("CIColorClamp").cropped(to: extent)   // ring − person
+        let matched = matching(plate.cropped(to: extent), to: image, area: gone, around: beside)
+        let background = matched.cropped(to: extent)
             .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: gone])
         // Narrow gaps between two parts of the person (an armpit, an arm resting on the body): what
         // shows there is mostly the person, never real background, so it comes from the moved photo

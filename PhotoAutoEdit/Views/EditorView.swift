@@ -341,7 +341,7 @@ struct EditorView: View {
     private var photo: some View {
         GeometryReader { geo in
             // The edited photo, always (also zoomed in); the original only while holding to compare.
-            let full = showOriginal ? session.original : (session.preview ?? session.original)
+            let full = showOriginal ? session.original : (session.detail ?? session.preview ?? session.original)
             // While cropping, show the whole photo with the crop frame; otherwise show the cropped photo.
             let crop = isCropping ? CropSettings() : session.crop
             let image = full.cropped(to: crop)

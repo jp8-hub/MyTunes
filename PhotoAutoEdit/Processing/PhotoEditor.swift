@@ -814,12 +814,17 @@ enum PhotoEditor {
         let extent = input.extent
         var image = input
         let clamped = image.clampedToExtent()
-        let even = clamped.applyingGaussianBlur(sigma: max(1.6, Double(faceWidth) * 0.012)).cropped(to: extent)
-        let flatAreas = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
+        let blurred = clamped.applyingGaussianBlur(sigma: max(1.6, Double(faceWidth) * 0.012)).cropped(to: extent)
+        // Only the blotchy middle scale is evened out: the finest texture (pores, single hairs,
+        // lashes over the skin) is kept, so the skin stays sharp and real, never waxy or soft.
+        let fine = clamped.applyingGaussianBlur(sigma: max(0.7, Double(faceWidth) * 0.0022)).cropped(to: extent)
+        let keepsDetail = min(1, max(0, (faceWidth - 140) / 260))   // a small face has no lashes or pores to keep
+        let even = mixDetail(blurred, image, fine, CGFloat(max(0.15, 1 - 0.95 * smooth)) * keepsDetail)
+        let flatAreas = image.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: blurred])
             .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 3, y: 3, z: 3, w: 0),
-                "inputGVector": CIVector(x: 3, y: 3, z: 3, w: 0),
-                "inputBVector": CIVector(x: 3, y: 3, z: 3, w: 0),
+                "inputRVector": CIVector(x: 5, y: 5, z: 5, w: 0),
+                "inputGVector": CIVector(x: 5, y: 5, z: 5, w: 0),
+                "inputBVector": CIVector(x: 5, y: 5, z: 5, w: 0),
                 "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
             ])
             .applyingFilter("CIColorClamp")
@@ -828,10 +833,7 @@ enum PhotoEditor {
             .cropped(to: extent)
         let skinMask = skin.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: flatAreas])
             .cropped(to: extent)
-        image = blend(even, over: image, mask: skinMask, strength: smooth)
-        // A touch of the original grain on top, so it doesn't look plastic.
-        let grain = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.4 * smooth])
-        return blend(grain, over: image, mask: skinMask, strength: 1)
+        return blend(even, over: image, mask: skinMask, strength: smooth)
     }
 
     // MARK: Lighting
