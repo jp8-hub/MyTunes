@@ -43,7 +43,10 @@ enum PhotoEditor {
             }
         }
         if !strokes.isEmpty {
-            let brushed = MaskPainter(size: analysis.size).strokes(strokes)
+            var brushed = MaskPainter(size: analysis.size).strokes(strokes)
+            if let shadow = castShadow(of: brushed.cropped(to: source.extent), in: source) {
+                brushed = shadow.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: brushed])
+            }
             hole = hole.map { brushed.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? brushed
         }
         guard let hole else { return source }
@@ -68,6 +71,46 @@ enum PhotoEditor {
             return result
         }
         return Inpainter.fill(source, hole: hole.cropped(to: source.extent), protect: protect, avoid: analysis.personMask)
+    }
+
+    /// The shadow a brushed-out thing casts next to it (on the floor, a wall): a darker patch touching
+    /// the painted area, clearly darker than the ground a little further away. Nil when there is none,
+    /// or when everything around is dark (then it's the ground itself, not a shadow).
+    static func castShadow(of painted: CIImage, in source: CIImage) -> CIImage? {
+        let extent = source.extent
+        let side = max(extent.width, extent.height)
+        let near = painted.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: side * 0.03]).cropped(to: extent)
+        let far = painted.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: side * 0.06]).cropped(to: extent)
+        func minus(_ a: CIImage, _ b: CIImage) -> CIImage {
+            a.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: b.applyingFilter("CIColorInvert")]).cropped(to: extent)
+        }
+        let band = minus(near, painted), ring = minus(far, near)
+        let luma = source.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.3, y: 0.59, z: 0.11, w: 0), "inputGVector": CIVector(x: 0.3, y: 0.59, z: 0.11, w: 0),
+            "inputBVector": CIVector(x: 0.3, y: 0.59, z: 0.11, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)]).cropped(to: extent)
+        func mean(_ image: CIImage) -> Float {
+            var pixel = [Float](repeating: 0, count: 4)
+            let average = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: extent)])
+            context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+            return pixel[0]
+        }
+        let ringArea = mean(ring), bandArea = mean(band)
+        guard ringArea > 0.00001, bandArea > 0.00001 else { return nil }
+        let ground = mean(luma.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: ring])) / ringArea
+        guard ground > 0.08 else { return nil }
+        // Darker than 78 % of the ground around: shadow.
+        let dark = luma.applyingFilter("CIColorThreshold", parameters: ["inputThreshold": ground * 0.78])
+            .applyingFilter("CIColorInvert").cropped(to: extent)
+        var shadow = dark.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: band]).cropped(to: extent)
+        // Specks away, small gaps closed.
+        let speck = max(1, side * 0.003)
+        shadow = shadow.applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: speck])
+            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: speck * 2]).cropped(to: extent)
+        let share = mean(shadow) / bandArea
+        // Hardly any (no shadow) or most of the band (dark ground, not a shadow): left alone.
+        guard share > 0.06, share < 0.6 else { return nil }
+        Diag.log(String(format: "Erase: shadow beside the painted area, %.0f%% of the band, taken too", share * 100))
+        return shadow
     }
 
     /// The AI fill rebuilds shapes and patterns (bricks, tiles, fences) well, but on fine random
