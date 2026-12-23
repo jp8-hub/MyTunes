@@ -568,6 +568,7 @@ enum Reshaper {
         // the forearm overlap and would push against each other into swirls. Both move gently then.
         var folded: [Bool] = []
         for (s, e, w) in [(Joint.leftShoulder, Joint.leftElbow, Joint.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
+            if ProcessInfo.processInfo.environment["ARMDBG"] != nil { print("arm joints", s, j[s] != nil, j[e] != nil, j[w] != nil) }
             switch (j[s], j[e], j[w]) {
             case let (sh?, el?, wr?):
                 let u = CGVector(from: el, to: sh).normalized, f = CGVector(from: el, to: wr).normalized
@@ -604,6 +605,11 @@ enum Reshaper {
                 // A side that can't be found isn't moved (it would bend the body or the top beside it).
                 let found = ([-1, 1] as [CGFloat]).map { sign in
                     armEdge(point, CGVector(dx: across.dx * sign, dy: across.dy * sign), typical: typical, mask: mask, colours: colours, sideView: sideView)
+                }
+                if ProcessInfo.processInfo.environment["ARMDBG"] != nil {
+                    print(String(format: "arm seg %d %@ t %.2f: %@ | %@", segmentIndex, upper ? "upper" : "fore", t,
+                                 found[0].map { String(format: "%.0f%@", $0.half, $0.outline ? "o" : "c") } ?? "-",
+                                 found[1].map { String(format: "%.0f%@", $0.half, $0.outline ? "o" : "c") } ?? "-"), "typ", Int(typical), sideView ? "side" : "front")
                 }
                 guard found.contains(where: { $0 != nil }) else { continue }
                 // No side of the arm is its own outline (it lies in front of the body): only when the

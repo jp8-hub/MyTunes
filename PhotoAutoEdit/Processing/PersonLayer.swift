@@ -303,9 +303,25 @@ enum PersonLayer {
         let length = Double(steps.count) * Double(stride_ * stride_) / 2 / Double(stride_)
         let width = Double(area) / max(1, length)
         let widthShare = min(1, width / Double(max(3, side * 0.0025)))
-        let score = (meanEdge * 0.7 + edge * 0.15 + flat * 6) * widthShare
+        // Large soft patches (a grey cloud on a plain wall): the background beside the person, blurred,
+        // against the photo before, blurred. Any lasting shift of brightness there shows.
+        var patch = 0.0
+        if let rb = RGBABitmap(image: result.clampedToExtent().applyingGaussianBlur(sigma: Double(side * 0.006)).cropped(to: result.extent), extent: box),
+           let qb = RGBABitmap(image: original.clampedToExtent().applyingGaussianBlur(sigma: Double(side * 0.006)).cropped(to: original.extent), extent: box) {
+            var diffs: [Float] = []
+            for y in Swift.stride(from: 0, to: h, by: stride_ * 2) {
+                for x in Swift.stride(from: 0, to: w, by: stride_ * 2) {
+                    let i = y * w + x
+                    guard g.pixels[i * 4] < 13, m.pixels[i * 4] < 13 else { continue }
+                    func l(_ b: RGBABitmap) -> Float { 0.3 * Float(b.pixels[i * 4]) + 0.59 * Float(b.pixels[i * 4 + 1]) + 0.11 * Float(b.pixels[i * 4 + 2]) }
+                    diffs.append(abs(l(rb) - l(qb)))
+                }
+            }
+            if diffs.count > 50 { diffs.sort(); patch = Double(diffs[diffs.count * 98 / 100]) }
+        }
+        let score = max((meanEdge * 0.7 + edge * 0.15 + flat * 6) * widthShare, patch * 0.8)
         if ProcessInfo.processInfo.environment["SEAMDBG"] != nil {
-            print(String(format: "seam: edge mean %.1f worst %.1f, flat %.2f, strip %.1f px -> %.1f (%d)", meanEdge, edge, flat, width, score, steps.count))
+            print(String(format: "seam: edge mean %.1f worst %.1f, flat %.2f, strip %.1f px, patch %.1f -> %.1f (%d)", meanEdge, edge, flat, width, patch, score, steps.count))
         }
         return score
     }
@@ -510,7 +526,10 @@ enum PersonLayer {
             // over a wider band (gentle, never a smeared streak right at the outline).
             var wide = free
             wide.ops = free.ops.map { var o = $0; o.reachOutside = max(o.reachOutside * 3, o.reachInside); return o }
-            let stretched = Warper.applyUnchecked(wide, to: image)
+            // Stretched is the clean background without the person (their soft dark edge and stray
+            // hair would otherwise be dragged out over the wall as a grey shadow).
+            let cleanBackground = plate.cropped(to: extent)
+            let stretched = Warper.applyUnchecked(wide, to: cleanBackground)
             background = stretched.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
                                                                                     kCIInputMaskImageKey: w]).cropped(to: extent)
         } else {
