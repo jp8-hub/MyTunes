@@ -18,6 +18,9 @@ final class ShareViewController: UIViewController {
     private var readyFiles: [URL] = []
     private var folder: URL?
     private var work: Task<Void, Never>?
+    /// Several people and none surely the user: their faces to tap ("this is me").
+    private let pickRow = UIStackView()
+    private var pickOriginal: URL?
 
     private static let blush = UIColor(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255, alpha: 1)
     private static let paper = UIColor { $0.userInterfaceStyle == .dark ? .systemBackground : UIColor(red: 0xFA / 255, green: 0xF7 / 255, blue: 0xF6 / 255, alpha: 1) }
@@ -74,7 +77,12 @@ final class ShareViewController: UIViewController {
         hold.minimumPressDuration = 0.05
         preview.addGestureRecognizer(hold)
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, preview, holdHint, spinner, status, saveButton, closeButton])
+        pickRow.axis = .horizontal
+        pickRow.spacing = 12
+        pickRow.alignment = .center
+        pickRow.distribution = .equalCentering
+        pickRow.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [titleLabel, preview, holdHint, spinner, status, pickRow, saveButton, closeButton])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -173,15 +181,15 @@ final class ShareViewController: UIViewController {
                 }
                 SharedStore.trace("share: photo \(index + 1) read (\(original.pathExtension)), memory \(SharedStore.memoryMB) MB")
                 let out = folder.appendingPathComponent("MyTune-\(index + 1).jpg")
-                let made: (before: UIImage, after: UIImage, change: Double, person: Bool)? = await Task.detached(priority: .userInitiated) {
-                    autoreleasepool { () -> (UIImage, UIImage, Double, Bool)? in
+                let made: (before: UIImage, after: UIImage, change: Double, person: Bool, pick: [CGRect])? = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool { () -> (UIImage, UIImage, Double, Bool, [CGRect])? in
                         // 2048 px: sharp on any screen and safely within the share sheet's small memory.
                         guard let result = OneStep.edit(original, recipe: recipe, mine: mine, notMine: notMine,
                                                         editMainPerson: false, maxSide: Self.workingSide, analysisSide: 1024),
                               OneStep.writeJPEG(result.image, like: original, to: out),
                               let after = OneStep.load(out, maxSide: 900), let before = OneStep.load(original, maxSide: 900) else { return nil }
                         let person = result.recognized && Reshaper.plan(for: result.analysis, recipe: result.recipe).ops.count + (result.analysis.faces.isEmpty ? 0 : 1) > 0
-                        return (UIImage(cgImage: before), UIImage(cgImage: after), Self.difference(before, after), person)
+                        return (UIImage(cgImage: before), UIImage(cgImage: after), Self.difference(before, after), person, result.faceBoxes)
                     }
                 }.value
                 let thumb = made?.after
@@ -190,7 +198,13 @@ final class ShareViewController: UIViewController {
                     if made.person { tunedPeople += 1 }
                     if shownAfter == nil { shownBefore = made.before; shownAfter = made.after }
                 }
-                try? FileManager.default.removeItem(at: original)
+                if total == 1, let made, !made.pick.isEmpty {
+                    // Kept: tapping a face tunes this photo again for that person.
+                    pickOriginal = original
+                    showPicker(made.pick, before: made.before, recipe: recipe, out: out)
+                } else {
+                    try? FileManager.default.removeItem(at: original)
+                }
                 SharedStore.trace("share: photo \(index + 1) \(thumb != nil ? "tuned" : "FAILED"), memory \(SharedStore.memoryMB) MB")
                 if thumb != nil {
                     files.append(out)
@@ -210,7 +224,9 @@ final class ShareViewController: UIViewController {
             let biggest = change.max() ?? 0
             SharedStore.trace(String(format: "share: ready %d, change %.4f, people tuned %d", files.count, biggest, tunedPeople))
             holdHint.isHidden = false
-            if biggest < 0.004 {
+            if !pickRow.isHidden {
+                status.text = "Several people are in this photo. Tap yourself, and MyTune tunes your face and body. (Light and colour are tuned already.)"
+            } else if biggest < 0.004 {
                 status.text = "Your tune changes almost nothing on this photo (it already looks like your tune, or no face or body was found). You can still save it."
             } else {
                 status.text = tunedPeople > 0 ? "Your tune is on: face, body and light. Hold the photo to compare."
@@ -218,6 +234,62 @@ final class ShareViewController: UIViewController {
             }
             saveButton.isHidden = false
             closeButton.configuration?.title = "Cancel"
+        }
+    }
+
+    /// The faces in the photo as round buttons: tap yourself.
+    private func showPicker(_ boxes: [CGRect], before: UIImage, recipe: EditRecipe, out: URL) {
+        pickRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let cg = before.cgImage else { return }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        for (i, box) in boxes.prefix(6).enumerated() {
+            let r = CGRect(x: box.minX * w, y: box.minY * h, width: box.width * w, height: box.height * h)
+                .insetBy(dx: -box.width * w * 0.25, dy: -box.height * h * 0.25).intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
+            guard let face = cg.cropping(to: r) else { continue }
+            let button = UIButton(type: .custom)
+            button.setImage(UIImage(cgImage: face), for: .normal)
+            button.imageView?.contentMode = .scaleAspectFill
+            button.layer.cornerRadius = 30
+            button.clipsToBounds = true
+            button.layer.borderWidth = 2
+            button.layer.borderColor = UIColor.clear.cgColor
+            button.accessibilityLabel = "Person \(i + 1): this is me"
+            button.widthAnchor.constraint(equalToConstant: 60).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 60).isActive = true
+            button.addAction(UIAction { [weak self] _ in self?.pick(i, recipe: recipe, out: out) }, for: .touchUpInside)
+            pickRow.addArrangedSubview(button)
+        }
+        pickRow.isHidden = pickRow.arrangedSubviews.isEmpty
+    }
+
+    private func pick(_ face: Int, recipe: EditRecipe, out: URL) {
+        guard let original = pickOriginal else { return }
+        for (i, b) in pickRow.arrangedSubviews.enumerated() { b.layer.borderColor = (i == face ? Self.blush : .clear).cgColor }
+        UISelectionFeedbackGenerator().selectionChanged()
+        SharedStore.trace("share: picked person \(face + 1)")
+        spinner.startAnimating()
+        saveButton.isEnabled = false
+        status.text = "Tuning this person…"
+        let mine = SharedStore.myFaces, notMine = SharedStore.notMyFaces
+        work = Task { @MainActor in
+            let after: UIImage? = await Task.detached(priority: .userInitiated) {
+                autoreleasepool { () -> UIImage? in
+                    guard let result = OneStep.edit(original, recipe: recipe, mine: mine, notMine: notMine, editMainPerson: false,
+                                                    pickFace: face, maxSide: Self.workingSide, analysisSide: 1024),
+                          OneStep.writeJPEG(result.image, like: original, to: out),
+                          let after = OneStep.load(out, maxSide: 900) else { return nil }
+                    return UIImage(cgImage: after)
+                }
+            }.value
+            spinner.stopAnimating()
+            saveButton.isEnabled = true
+            if let after {
+                shownAfter = after
+                preview.image = after
+                status.text = "Your tune is on for this person: face, body and light. Hold the photo to compare."
+            } else {
+                status.text = "Sorry, that didn't work. You can still save the photo with light and colour tuned."
+            }
         }
     }
 

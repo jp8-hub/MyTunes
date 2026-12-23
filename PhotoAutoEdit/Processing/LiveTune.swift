@@ -337,6 +337,18 @@ final class LiveFaceTracker {
 extension LiveTune {
     /// Edits one movie frame with the tracked analysis (face, make-up and light only).
     static func render(_ frame: CIImage, analysis: PhotoAnalysis, recipe: EditRecipe) -> CIImage {
-        PhotoEditor.render(frame, analysis: analysis, recipe: recipe)
+        // A Live Photo gets face edits only. Those move freely (a hair of the background right at the
+        // jaw moves along, smoothly), never against the person outline: an outline that is a pixel
+        // off from frame to frame made a slimmer jawline flicker at its edge.
+        var faceOnly = analysis
+        faceOnly.personBitmap = nil
+        // A small face in the movie (under about 150 pixels) can only be followed to a pixel or two:
+        // its shape edits are gentler there, so they never jitter (colour and skin stay as they are).
+        var gentle = recipe
+        if let fw = analysis.faces.map({ $0.bounds.width }).max(), fw < 150 {
+            let k = min(1, max(0.35, (fw - 40) / 110))
+            for f in EditFeature.allCases where f.isShape && f.group == .face { gentle[f].amount *= k }
+        }
+        return PhotoEditor.render(frame, analysis: faceOnly, recipe: gentle)
     }
 }

@@ -33,7 +33,7 @@ enum LiveExport {
         }
         try await LiveMovie.process(video, to: output, edit: { frame, i in
             let analysis = needsFaces ? tracker.analysis(at: i) : tracker.key
-            return PhotoEditor.render(frame, analysis: analysis, recipe: live)
+            return LiveTune.render(frame, analysis: analysis, recipe: live)
         }, progress: { progress(0.3 + 0.7 * $0) }, cancelled: cancelled)
         Diag.log("Live movie: \(tracker.measuredFrames) frames, face lost in \(tracker.lostFrames)")
     }
@@ -127,7 +127,7 @@ enum LiveExport {
                 }
                 guard let tracker, let cg = PhotoEditor.context.createCGImage(placed, from: placed.extent) else { return raw }
                 let analysis = tracker.key.faces.isEmpty ? tracker.key : tracker.analysis(for: cg)
-                edited = PhotoEditor.render(placed, analysis: analysis, recipe: live).cropped(to: placed.extent)
+                edited = LiveTune.render(placed, analysis: analysis, recipe: live).cropped(to: placed.extent)
             }
             // Back to the frame's own orientation and place.
             let inverse: CGImagePropertyOrientation = orientation == .right ? .left : orientation == .left ? .right : orientation

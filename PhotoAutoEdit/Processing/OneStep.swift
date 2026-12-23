@@ -19,6 +19,10 @@ enum OneStep {
         var analysis: PhotoAnalysis
         /// The unedited photo, small (at most 1600 px).
         var preview: CGImage
+        /// Several people and none surely the user: only light and colour were tuned. The faces
+        /// (0…1, top-left origin) are offered to tap: "this is me".
+        var needsPick: Bool = false
+        var faceBoxes: [CGRect] = []
     }
 
     /// The photo, upright, at most `maxSide` pixels long.
@@ -34,7 +38,7 @@ enum OneStep {
     }
 
     static func edit(_ url: URL, recipe: EditRecipe, mine: [FaceSignature], notMine: [FaceSignature],
-                     editMainPerson: Bool, maxSide: CGFloat = 4096, analysisSide: CGFloat = 1600) -> Result? {
+                     editMainPerson: Bool, pickFace: Int? = nil, maxSide: CGFloat = 4096, analysisSide: CGFloat = 1600) -> Result? {
         autoreleasepool { () -> Result? in
             guard let photo = load(url, maxSide: maxSide) else { return nil }
             let full = CIImage(cgImage: photo)
@@ -56,12 +60,24 @@ enum OneStep {
                                   nearest.map { String(format: "%.3f", $0) }.joined(separator: " ") + ", votes " + votes.map { "\($0)" }.joined(separator: " "))
             }
             let hasPeople = !analysis.faces.isEmpty || !analysis.bodies.isEmpty
-            if let me, let person = analysis.personIndex(of: faces[me].0), analysis.people.count > 1 {
-                analysis = analysis.focused(on: person)
-            } else if me == nil && !editMainPerson && (analysis.people.count > 1 || faces.count > 1) {
-                // Several people and none of them is surely the user: nobody's face or body is changed.
-                // (One person alone in a photo the user chose to tune: that is them, so it gets the full tune.)
+            let size = CGSize(width: preview.width, height: preview.height)
+            let boxes = faces.map { f in
+                CGRect(x: f.0.bounds.minX / size.width, y: 1 - f.0.bounds.maxY / size.height,
+                       width: f.0.bounds.width / size.width, height: f.0.bounds.height / size.height)
+            }
+            var needsPick = false
+            // Whose face and body get the tune: the face the user tapped, else the user surely
+            // recognized, else the one face in the photo (a photo with one person that the user chose
+            // to tune is theirs: face prints can miss in side light, with sunglasses or a small face,
+            // and then the photo used to come out unchanged), else the main person if asked.
+            // Several faces and none surely the user: nobody, until the user taps who.
+            let chosen: Int? = pickFace.flatMap { faces.indices.contains($0) ? $0 : nil }
+                ?? me ?? (faces.count == 1 ? 0 : nil)
+            if let chosen, let person = analysis.personIndex(of: faces[chosen].0) {
+                if analysis.people.count > 1 { analysis = analysis.focused(on: person) }
+            } else if chosen == nil && !editMainPerson && faces.count > 1 {
                 analysis = analysis.focused(onPeople: [])
+                needsPick = true
             } else if analysis.people.count > 1, let main = analysis.mainIndex {
                 analysis = analysis.focused(on: main)
             }
@@ -80,8 +96,11 @@ enum OneStep {
             let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
             guard let out = PhotoEditor.context.createCGImage(edited, from: full.extent, format: .RGBA8,
                                                               colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
-            let alone = analysis.people.count <= 1 && faces.count <= 1
-            return Result(image: out, recipe: tuned, recognized: me != nil || (alone && hasPeople), hasPeople: hasPeople, analysis: analysis, preview: preview)
+            if Bundle.main.bundleIdentifier?.hasSuffix(".edit") == true || Bundle.main.bundleIdentifier?.hasSuffix(".share") == true {
+                SharedStore.trace("match: tuned \(needsPick ? "nobody yet (pick)" : "one person"), people \(analysis.people.count)")
+            }
+            return Result(image: out, recipe: tuned, recognized: !needsPick && hasPeople, hasPeople: hasPeople, analysis: analysis,
+                          preview: preview, needsPick: needsPick, faceBoxes: needsPick ? boxes : [])
         }
     }
 
