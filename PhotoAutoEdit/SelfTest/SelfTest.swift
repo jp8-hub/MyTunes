@@ -14,8 +14,8 @@ import UIKit
 /// Yard 20140705" (CC BY 3.0), "A woman sitting on a bench in Autumn (13 October 2018)" (CC BY-SA 2.0),
 /// "Knitted Dress as additional warm layer over street clothing - ginger woman sitting on …" (CC BY-SA 4.0),
 /// "Young woman wearing athleisure and sitting on a bench in Madison, Wisconsin 2020" (CC BY 2.0);
-/// sunglasses: "Kim Hyun-ah at Incheon Airport on September 3, 2016 01" (147 Company, CC BY 4.0),
-/// "2016-04-21 Chelsea at Denizens 1272 a (27766572362)" (Edward Kimmel, CC BY-SA 2.0).
+/// sunglasses (selftest-sunglasses.jpg): "Kim Hyun-ah at Incheon Airport on September 3, 2016 01" (147 Company, CC BY 4.0),
+/// sunglasses pair (selftest-sunglasses-pair.jpg): "2016-04-21 Chelsea at Denizens 1272 a (27766572362)" (Edward Kimmel, CC BY-SA 2.0).
 @MainActor
 enum SelfTest {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("-selftest") }
