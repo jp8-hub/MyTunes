@@ -106,6 +106,12 @@ enum Warper {
 
     /// Safety net: a shape edit may move the person, never the room. When a result changes more
     /// than 1 % of the background, the edit is tried at half strength, and otherwise left out.
+    /// The user's own reshape pushes: they move whatever is under the finger, background included,
+    /// exactly where the finger went and nowhere else (no person layer, no check).
+    static func applyFree(_ plan: WarpPlan, to image: CIImage) -> CIImage {
+        plan.ops.isEmpty ? image : applyUnchecked(plan, to: image)
+    }
+
     static func apply(_ plan: WarpPlan, to image: CIImage) -> CIImage {
         lastLimited = false
         guard !plan.isEmpty else { return image }

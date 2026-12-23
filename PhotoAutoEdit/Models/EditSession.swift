@@ -318,7 +318,7 @@ final class EditSession: ObservableObject, Identifiable {
         var out = LiveTune.liveRecipe(recipe).leftOut.map(\.title)
         if !strokes.isEmpty { out.append("Erase brush") }
         if !smoothStrokes.isEmpty { out.append("Smooth brush") }
-        if !pushes.isEmpty { out.append("Liquify") }
+        if !pushes.isEmpty { out.append("Reshape") }
         if crop.isCropped { out.append("Crop") }
         return out
     }
@@ -508,7 +508,27 @@ final class EditSession: ObservableObject, Identifiable {
         pushes.append(push)
     }
 
-    func undoPush() { if !pushes.isEmpty { pushes.removeLast() } }
+    /// One finger drag of the reshape tool, as several small pushes along its path (so things follow
+    /// the finger smoothly); undo takes the whole drag back.
+    func addPushes(_ list: [LiquifyPush]) {
+        guard !list.isEmpty else { return }
+        workLabel = "Shaping…"
+        let drag = (pushes.compactMap(\.drag).max() ?? 0) + 1
+        pushes.append(contentsOf: list.map { var p = $0; p.drag = drag; return p })
+    }
+
+    /// Restore brush: the pushes that started or ended under the finger are taken back there.
+    func restorePushes(near points: [CGPoint], radius: CGFloat) {
+        let kept = pushes.filter { p in
+            !points.contains { q in hypot(p.from.x - q.x, p.from.y - q.y) < radius || hypot(p.to.x - q.x, p.to.y - q.y) < radius }
+        }
+        if kept.count != pushes.count { workLabel = "Restoring…"; pushes = kept }
+    }
+
+    func undoPush() {
+        guard let last = pushes.last else { return }
+        if let drag = last.drag { pushes.removeAll { $0.drag == drag } } else { pushes.removeLast() }
+    }
 
     func clearPushes() { if !pushes.isEmpty { pushes.removeAll() } }
 

@@ -25,6 +25,9 @@ struct BodyInfo {
     var joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
     /// Armpits that can be seen (arm lifted, bare skin), for "Even armpits".
     var armpits: [ArmpitSpot] = []
+    /// The root (hip middle) was guessed from the shoulders, not found: it says nothing about which
+    /// way the body faces.
+    var guessedRoot = false
 
     /// Shoulders or hips were found, so body edits have something to hold on to.
     var hasTorso: Bool {

@@ -79,4 +79,32 @@ struct ColourMap {
         }
         return nil
     }
+    /// Where the colour jumps along a line: the arm's real edge, not shading across it (a lit arm
+    /// can drift far from the colour at its middle without any edge). The first clear jump counts,
+    /// one at least half as strong as the strongest on the way, so a seam on the far body doesn't win.
+    func sharpEdge(from start: CGPoint, direction: CGVector, minDistance: CGFloat = 0, maxDistance: CGFloat) -> CGPoint? {
+        let len = hypot(direction.dx, direction.dy)
+        guard len > 0 else { return nil }
+        let ux = direction.dx / len, uy = direction.dy / len
+        let step = max(1, imageSize.width / CGFloat(width))
+        var samples: [SIMD3<Float>] = []
+        var distance: CGFloat = 0
+        while distance <= maxDistance + step * 2 {
+            guard let c = average(at: CGPoint(x: start.x + ux * distance, y: start.y + uy * distance), radius: step * 0.7) else { break }
+            samples.append(c); distance += step
+        }
+        guard samples.count > 4 else { return nil }
+        var jumps = [Float](repeating: 0, count: samples.count)
+        for i in 1..<(samples.count - 1) { jumps[i] = Self.difference(samples[i + 1], samples[i - 1]) }
+        let first = max(1, Int(minDistance / step))
+        let last = min(samples.count - 2, Int(maxDistance / step))
+        guard first <= last else { return nil }
+        let strongest = jumps[first...last].max() ?? 0
+        guard strongest > 0.12 else { return nil }
+        for i in first...last where jumps[i] >= max(0.12, strongest * 0.5) && jumps[i] >= jumps[i - 1] && jumps[i] >= jumps[i + 1] {
+            let d = CGFloat(i) * step
+            return CGPoint(x: start.x + ux * d, y: start.y + uy * d)
+        }
+        return nil
+    }
 }

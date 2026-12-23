@@ -147,13 +147,19 @@ struct LiquifyPush: Equatable, Codable {
     var from: CGPoint
     var to: CGPoint
     var radius: CGFloat
+    /// Reshape: moves whatever is under the finger (a thing in the room, a wall), not only the person.
+    var anywhere: Bool? = nil
+    /// Pushes of one finger drag share a number, so one undo takes back the whole drag.
+    var drag: Int? = nil
+
+    var movesAnything: Bool { anywhere == true }
 
     /// The move as a warp, in photo pixels. Only on the person (a push that starts on the
     /// background does nothing), and never further than about half the brush, so it can't tear.
     func op(size: CGSize, mask: MaskBitmap?) -> WarpOp? {
         let start = CGPoint(x: from.x * size.width, y: from.y * size.height)
         let end = CGPoint(x: to.x * size.width, y: to.y * size.height)
-        guard let mask, mask.contains(start) else { return nil }
+        if !movesAnything { guard let mask, mask.contains(start) else { return nil } }
         let r = max(4, radius * max(size.width, size.height))
         let d = CGVector(dx: end.x - start.x, dy: end.y - start.y)
         let length = hypot(d.dx, d.dy)

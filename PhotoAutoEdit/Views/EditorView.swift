@@ -105,6 +105,10 @@ struct EditorView: View {
     @State private var eraserOn = false
     @State private var brushSize = 0.3
     @State private var smoothStrength = 0.85
+    /// Reshape: the finger takes things back (restore) instead of pushing.
+    @State private var reshapeRestore = false
+    /// Reshape moves only the person (the room stays), or whatever is under the finger.
+    @State private var reshapeOnlyMe = false
     /// Painted with the erase brush but not erased yet: can still be rubbed out or undone stroke by stroke.
     @State private var pendingErase: [BrushStroke] = []
     /// The brush stroke being drawn right now (normalized, bottom-left origin).
@@ -389,7 +393,7 @@ struct EditorView: View {
 
                 if let tool = brushTool, !isCropping {
                     Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
-                         : tool == .liquify ? "Drag on yourself to push · two fingers zoom"
+                         : tool == .liquify ? (reshapeRestore ? "Drag over a spot to undo the shaping there" : "Drag to push and reshape · two fingers zoom")
                          : "Paint where the skin should be smoother · two fingers zoom")
                         .font(.footnote.bold())
                         .padding(8)
@@ -511,9 +515,28 @@ struct EditorView: View {
             case .erase: pendingErase.append(stroke)
             case .smooth: session.addSmoothStroke(stroke)
             case .liquify:
-                // Where the finger started is pushed to where it let go.
-                if let first = currentStroke.first, let last = currentStroke.last {
-                    session.addPush(LiquifyPush(from: first, to: last, radius: max(0.01, width * 0.8)))
+                let radius = max(0.01, width * 0.8)
+                if reshapeRestore {
+                    session.restorePushes(near: currentStroke, radius: radius)
+                    Haptics.tick()
+                } else if currentStroke.count > 1 {
+                    // The picture follows the finger: small pushes along the path. The pushes overlap
+                    // (each reaches a brush around it), so each moves only a share of its step: together
+                    // they move about as far as the finger did, gently, and never fold or tear.
+                    var list: [LiquifyPush] = []
+                    var start = currentStroke[0]
+                    func push(_ a: CGPoint, _ b: CGPoint) -> LiquifyPush {
+                        LiquifyPush(from: a, to: CGPoint(x: a.x + (b.x - a.x) * 0.3, y: a.y + (b.y - a.y) * 0.3),
+                                    radius: radius, anywhere: reshapeOnlyMe ? nil : true)
+                    }
+                    for point in currentStroke.dropFirst() where hypot(point.x - start.x, point.y - start.y) >= radius * 0.33 {
+                        list.append(push(start, point))
+                        start = point
+                    }
+                    if let last = currentStroke.last, hypot(last.x - start.x, last.y - start.y) > radius * 0.05 {
+                        list.append(push(start, last))
+                    }
+                    session.addPushes(list)
                     Haptics.tick()
                 }
             }
@@ -914,7 +937,7 @@ struct EditorView: View {
                         .padding(.horizontal, 4)
                 }
                 if group == .face { smoothBrushControls.toolCard() }
-                if group == .body && session.hasPerson { liquifyControls.toolCard() }
+                if group == .body { liquifyControls.toolCard() }
                 if group == .background {
                     VStack(alignment: .leading, spacing: 10) { eraseControls; suggestionArea }.toolCard()
                 }
@@ -985,26 +1008,38 @@ struct EditorView: View {
         }
     }
 
-    /// Finger liquify: drag on yourself to nudge a contour. The background never moves.
+    /// Reshape: drag to push anything in the photo into shape (or only yourself), restore brush,
+    /// three brush sizes and undo per drag.
     private var liquifyControls: some View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle(isOn: Binding(get: { brushTool == .liquify }, set: { on in
                 brushTool = on ? .liquify : nil
                 eraserOn = false
             })) {
-                toolLabel("Liquify", "hand.point.up.left.and.text")
+                toolLabel("Reshape", "hand.draw")
             }
             if brushTool == .liquify {
-                Text("Drag on yourself to gently push a contour in or out. Only you move, never the background.")
+                Text(reshapeOnlyMe ? "Drag on yourself to push a contour in or out. The room stays still."
+                                   : "Drag to push anything into shape: things in the room move only where you drag.")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
-                HStack {
-                    Text("Size").font(.footnote)
-                    Slider(value: $brushSize, in: 0...1).tint(Theme.blush)
-                    Circle().fill(Theme.blush.opacity(0.6)).frame(width: brushPoints / 2.2, height: brushPoints / 2.2).frame(width: 30)
+                Picker("Brush", selection: $reshapeRestore) {
+                    Text("Push").tag(false)
+                    Text("Restore").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Picker("Size", selection: Binding(get: { brushSize < 0.25 ? 0 : brushSize < 0.6 ? 1 : 2 },
+                                                  set: { brushSize = [0.12, 0.4, 0.8][$0] })) {
+                    Text("Small").tag(0)
+                    Text("Medium").tag(1)
+                    Text("Large").tag(2)
+                }
+                .pickerStyle(.segmented)
+                if session.hasPerson {
+                    Toggle("Only move me", isOn: $reshapeOnlyMe).font(.footnote).tint(Theme.blush)
                 }
                 HStack {
-                    Button { session.undoPush() } label: { Label("Undo push", systemImage: "arrow.uturn.backward") }
+                    Button { session.undoPush() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
                         .disabled(session.pushes.isEmpty)
                     Spacer()
                     Button(role: .destructive) { session.clearPushes() } label: { Label("Clear", systemImage: "xmark.circle") }

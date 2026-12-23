@@ -225,7 +225,9 @@ enum PhotoEditor {
 
         // 3. Shape: real liquify moves on the face and body outline.
         // The finger liquify pushes join the shape moves (on the person only).
-        let pushOps = pushes.compactMap { $0.op(size: analysis.size, mask: analysis.personBitmap) }
+        let pushOps = pushes.filter { !$0.movesAnything }.compactMap { $0.op(size: analysis.size, mask: analysis.personBitmap) }
+        // Reshape pushes move whatever lies under the finger (and only there): done last, on the whole picture.
+        let freeOps = pushes.filter(\.movesAnything).compactMap { $0.op(size: analysis.size, mask: nil) }
         var plan = Reshaper.plan(for: analysis, recipe: recipe)
         plan.ops += pushOps
         if !plan.isEmpty, var plate = cleanPlate, plan.mask != nil {
@@ -251,6 +253,9 @@ enum PhotoEditor {
             if !legs.isEmpty { image = Warper.apply(legs, to: image.cropped(to: extent)) }
         } else {
             image = Warper.apply(plan, to: image.cropped(to: extent))
+        }
+        if !freeOps.isEmpty {
+            image = Warper.applyFree(WarpPlan(ops: freeOps), to: image.cropped(to: extent))
         }
 
         // 4. Lighting and colour of the whole picture.
@@ -584,7 +589,7 @@ enum PhotoEditor {
             let mask = painter.mask(shapes, cutouts: eyeList.map { eye in
                 let b = eye.points.boundingBox
                 return .ellipse(CGRect(x: b.minX - b.width * 0.15, y: b.minY - b.height * 0.35, width: b.width * 1.3, height: b.height * 1.9))
-            }, feather: fw * 0.02)
+            }, feather: fw * 0.035)
             let sample = (cheekSamples.first ?? .null).intersection(face.bounds).intersection(extent)
             if !sample.isEmpty {
                 var avg = [Float](repeating: 0, count: 4)
@@ -597,10 +602,12 @@ enum PhotoEditor {
                 let local = image.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: extent)
                 // Lift = how much darker the under-eye is than the cheek (only darker parts are lifted),
                 // measured on the blurred skin so the texture stays.
-                let evened = liftDark(image, cheek, local, 1)
-                    .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 0.12])
+                // Only the soft shadow of a dark circle is lifted, never more than real skin would be:
+                // much darker spots (hair over the eye, lashes, the deep fold at the nose) are left
+                // alone, and nothing is brightened beyond the cheek, so no pale patch appears.
+                let evened = (underEyeKernel?.apply(extent: extent, arguments: [image, cheek, local, 0.85]) ?? image)
                     .applyingFilter("CIColorClamp").cropped(to: extent)
-                image = blend(evened, over: image, mask: mask, strength: min(1, 0.58 + 0.42 * circles))
+                image = blend(evened, over: image, mask: mask, strength: min(1, 0.72 + 0.28 * circles))
             }
         }
 
@@ -701,6 +708,18 @@ enum PhotoEditor {
 
     private static let mixKernel = CIColorKernel(source:
         "kernel vec4 mixDetail(__sample a, __sample b, __sample c, float k) { return vec4(a.rgb + k * (b.rgb - c.rgb), a.a); }")
+    private static let underEyeKernel = CIColorKernel(source: """
+        kernel vec4 underEye(__sample a, __sample cheek, __sample local, float k) {
+            float lc = dot(cheek.rgb, vec3(0.3, 0.59, 0.11));
+            float ll = dot(local.rgb, vec3(0.3, 0.59, 0.11));
+            float ratio = ll / max(lc, 0.001);
+            float soft = smoothstep(0.5, 0.68, ratio);
+            vec3 lift = clamp(cheek.rgb - local.rgb, vec3(0.0), vec3(0.11));
+            // Plus a touch of concealer: a slight, even lift of the skin under the eye.
+            vec3 glow = a.rgb * 0.08;
+            return vec4(a.rgb + k * soft * (lift + glow), a.a);
+        }
+        """)
     private static let liftKernel = CIColorKernel(source:
         "kernel vec4 liftDark(__sample a, __sample b, __sample c, float k) { return vec4(a.rgb + k * max(b.rgb - c.rgb, vec3(0.0)), a.a); }")
 

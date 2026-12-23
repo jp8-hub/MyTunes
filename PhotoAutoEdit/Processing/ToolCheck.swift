@@ -44,6 +44,8 @@ enum ToolCheck {
         switch feature {
         case .eyeColour: needed = max(5, Int(area * 0.0006))
         case .mascara: needed = max(15, Int(area * 0.001))
+        // Natural under-eye work is gentle on purpose (a bright patch looks fake): a small visible area counts.
+        case .darkCircles: needed = max(6, Int(area * 0.00035))
         default: needed = max(20, Int(area * 0.0015))
         }
         return Result(visible: visible, outside: outside, needed: needed)
