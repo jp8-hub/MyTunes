@@ -692,13 +692,20 @@ enum Reshaper {
                     // Against the body: only the arm's edge moves; the body beside it barely stretches.
                     // Free, but the body close behind a gap: the move ends before the body.
                     var outside = half * (side.outline ? 1.1 : 0.45)
+                    // A side lying against the body (the person goes on beyond it): the body there
+                    // must not be dragged into the arm's place (it bulged into the armpit).
+                    var againstBody: CGFloat = 1
+                    if !side.outline, let mask, mask.contains(CGPoint(x: edge.x + outward.dx * half * 0.6, y: edge.y + outward.dy * half * 0.6)) {
+                        outside = half * 0.12
+                        againstBody = 0.6
+                    }
                     if side.outline, let gap = gapBeyond(edge, outward, within: outside * 2.45, mask: mask) {
                         // The body just across a narrow gap must not be dragged along (from the side the
                         // arm often hangs right in front of the chest): the move ends inside the gap.
                         outside = sideView ? max(1, gap / 2.6) : max(half * 0.3, gap / 2.6)
                     }
                     let samples: CGFloat = upper ? 5 : 5
-                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? (sideView ? 0.62 : 0.42) : (sideView ? 0.4 : 0.32)) * gentle,
+                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? (sideView ? 0.62 : 0.42) : (sideView ? 0.4 : 0.32)) * gentle * againstBody,
                                      inside: half * 0.85, outside: outside, along: length * 0.6 / samples))
                 }
             }

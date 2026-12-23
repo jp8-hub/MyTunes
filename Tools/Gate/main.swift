@@ -630,8 +630,13 @@ func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis
                     strip += 1; stripLap += lap(after, x, y)
                 } else if !p0 && !p1 {
                     background += 1
-                    // Beyond 5 px of either outline: must be exactly the photo.
-                    let nearOutline = [(5, 0), (-5, 0), (0, 5), (0, -5)].contains { isPerson(was, x + $0.0, y + $0.1) || isPerson(now, x + $0.0, y + $0.1) }
+                    // Beyond the person's soft fringe (which is replaced with the clean background so no
+                    // dark rim of the old outline stays): must be exactly the photo.
+                    let fr = max(5, Int(Double(max(W, H)) * 0.0085)), fh = fr / 2
+                    let nearOutline = [(fr, 0), (-fr, 0), (0, fr), (0, -fr), (fh, 0), (-fh, 0), (0, fh), (0, -fh), (fh, fh), (-fh, -fh), (fh, -fh), (-fh, fh)].contains {
+                        let xx = min(W - 1, max(0, x + $0.0)), yy = min(H - 1, max(0, y + $0.1))
+                        return isPerson(was, xx, yy) || isPerson(now, xx, yy)
+                    }
                     let stretches = stretchMap.map { $0.pixels[(y * $0.width + x) * 4] > 5 } ?? false
                     if !nearOutline && !stretches && diff > 12 { farBackground += 1 }
                     if !nearOutline, [(12, 0), (-12, 0)].contains(where: { isPerson(was, min(W - 1, max(0, x + $0.0)), y) }) { ringLap += lap(before, x, y); ring += 1 }
