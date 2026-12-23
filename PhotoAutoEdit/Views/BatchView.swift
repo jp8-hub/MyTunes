@@ -36,6 +36,12 @@ struct BatchView: View {
         var thumbnail: UIImage?
         var originalThumbnail: UIImage?
         var faces: [FoundFace] = []
+        /// How many people the photo shows.
+        var peopleCount = 0
+        /// The user wasn't recognised among several people: the main person was edited as a guess.
+        var guessed = false
+        /// Saved to Photos (the user can leave single photos out).
+        var keep = true
         /// The fine-tuned edits, once the user opened it in the editor.
         var session: EditSession?
     }
@@ -86,7 +92,7 @@ struct BatchView: View {
     /// The person who is the user (an id in `people`), once known or confirmed.
     @State private var meID: Int?
 
-    private var files: [URL] { photos.compactMap(\.edited) }
+    private var files: [URL] { photos.filter(\.keep).compactMap(\.edited) }
     private var myName: String {
         let name = store.userName.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "You" : name
@@ -357,6 +363,24 @@ struct BatchView: View {
                     if comparing == photo.id {
                         Text("Original").font(.caption2.bold()).padding(4)
                             .background(.black.opacity(0.5), in: Capsule()).foregroundStyle(.white).padding(4)
+                    } else if phase == .done && photo.guessed {
+                        // Several people and MyTune wasn't sure which one is the user: tap to choose.
+                        Label("Guess", systemImage: "questionmark.circle.fill").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(Theme.blush, in: Capsule()).foregroundStyle(.white).padding(4)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if phase == .done && photo.edited != nil {
+                        Button {
+                            photo.keep.toggle(); version += 1
+                            Haptics.toggle()
+                        } label: {
+                            Image(systemName: photo.keep ? "checkmark.circle.fill" : "circle")
+                                .font(.title3).foregroundStyle(photo.keep ? Theme.blush : .white)
+                                .shadow(color: .black.opacity(0.35), radius: 3)
+                                .padding(6)
+                        }
+                        .accessibilityLabel(photo.keep ? "Will be saved" : "Left out")
                     }
                 }
                 .contentShape(Rectangle())
@@ -395,7 +419,8 @@ struct BatchView: View {
             }
             if !files.isEmpty {
                 Button { saveAll() } label: {
-                    Label(isSaving ? "Saving…" : "Save all to Photos", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
+                    Label(isSaving ? "Saving…" : (files.count == photos.compactMap(\.edited).count ? "Save all to Photos" : "Save \(files.count) to Photos"),
+                          systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PrimaryButtonStyle()).disabled(isSaving)
                 .padding(.top, Theme.Space.s)
@@ -540,10 +565,11 @@ struct BatchView: View {
                 if let jpeg = upright.jpegData(compressionQuality: 0.95), (try? jpeg.write(to: url)) != nil { photo.original = url }
                 photo.originalThumbnail = upright.resized(maxSide: 360)
                 let preview = upright.resized(maxSide: 1600)
-                let found = await Task.detached(priority: .userInitiated) { () -> [(FaceSignature, CGPoint, CGPoint, CGFloat, UIImage?)] in
-                    guard let cg = preview.cgImage else { return [] }
+                let (found, peopleCount) = await Task.detached(priority: .userInitiated) { () -> ([(FaceSignature, CGPoint, CGPoint, CGFloat, UIImage?)], Int) in
+                    guard let cg = preview.cgImage else { return ([], 0) }
                     let analysis = PhotoAnalysis.analyze(cg)
-                    return analysis.faces.compactMap { face in
+                    let count = max(analysis.people.count, analysis.personBitmap == nil ? 0 : 1)
+                    return (analysis.faces.compactMap { face in
                         let person = analysis.personIndex(of: face)
                         let mask = person.map { analysis.people[$0].mask } ?? analysis.personBitmap
                         guard let signature = FacePrints.signature(of: face, in: cg, mask: mask) else { return nil }
@@ -551,8 +577,9 @@ struct BatchView: View {
                             ?? CGPoint(x: face.bounds.midX / analysis.size.width, y: face.bounds.midY / analysis.size.height)
                         let faceCentre = CGPoint(x: face.bounds.midX / analysis.size.width, y: 1 - face.bounds.midY / analysis.size.height)
                         return (signature, centre, faceCentre, face.bounds.width / analysis.size.width, Self.faceCrop(face.bounds, in: cg))
-                    }
+                    }, count)
                 }.value
+                photo.peopleCount = peopleCount
                 for (signature, centre, faceCentre, size, crop) in found {
                     all.append(FaceMatch.Face(photo: index, signature: signature))
                     extras.append((photo, centre, faceCentre, size, crop))
@@ -605,9 +632,15 @@ struct BatchView: View {
         }
     }
 
-    /// The chosen people's places in a photo; empty when none of them is in it.
-    private func centres(for photo: Photo) -> [CGPoint] {
-        photo.faces.filter { chosen.contains($0.person) }.map(\.centre)
+    /// The chosen people's places in a photo. When none of them was recognised: a photo with just one
+    /// person edits that person (it is the user, turned away or in shade); with several people the
+    /// main one is edited as a marked guess the user can correct with a tap (nil = main person).
+    private func centres(for photo: Photo) -> [CGPoint]? {
+        let found = photo.faces.filter { chosen.contains($0.person) }.map(\.centre)
+        photo.guessed = false
+        if !found.isEmpty || chosen.isEmpty { return found }
+        if photo.peopleCount > 1 { photo.guessed = true }
+        return photo.peopleCount == 0 ? [] : nil
     }
 
     /// One photo after another, so memory stays low even for many photos.
