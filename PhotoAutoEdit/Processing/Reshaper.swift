@@ -676,9 +676,7 @@ enum Reshaper {
                 }
                 var sides = found.map(usable)
                 if sides[0] == nil && sides[1] == nil {
-                    // Neither side can be found here (an arm around someone, over a same-coloured
-                    // top): not moved, it would drag whatever lies under it.
-                    continue
+                    sides = [(typical, false), (typical, false)]
                 } else if sides[0] == nil {
                     sides[0] = (min(sides[1]!.half, typical * 1.4), false)
                 } else if sides[1] == nil {
@@ -1113,7 +1111,8 @@ extension PhotoAnalysis {
                 // A body tool that would move next to nothing in this pose (shoulders or neck seen from
                 // the side, say) is left out: a slider that changes nothing visible looks broken.
                 if feature.group == .body, feature != .lengthenLegs, let body = mainBody,
-                   let scale = Reshaper.plausibleSize(of: body, in: self), plan.strongestMove < scale * 0.025 { continue }
+                   let scale = Reshaper.plausibleSize(of: body, in: self),
+                   plan.strongestMove < scale * (feature == .arms || feature == .upperArms ? 0.015 : 0.025) { continue }
                 result.insert(feature)
             }
         }
