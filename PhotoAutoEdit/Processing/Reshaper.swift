@@ -15,7 +15,7 @@ enum Reshaper {
                 // as it is (and a slider for it would look broken, the person layer keeps the background).
                 if let mask = analysis.personBitmap, !mask.contains(face.bounds.center),
                    !mask.isNear(face.bounds.center, within: max(6, face.bounds.width * 0.5)) { continue }
-                plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap)
+                plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap, imageHeight: analysis.size.height)
             }
         }
         if recipe.isGroupEnabled(.body) {
@@ -117,7 +117,7 @@ enum Reshaper {
 
     // MARK: Face
 
-    private static func faceOps(_ face: FaceInfo, recipe: EditRecipe, mask: MaskBitmap?) -> [WarpOp] {
+    private static func faceOps(_ face: FaceInfo, recipe: EditRecipe, mask: MaskBitmap?, imageHeight: CGFloat = .infinity) -> [WarpOp] {
         var ops: [WarpOp] = []
         let fw = face.bounds.width, fh = face.bounds.height
         let centreX = face.contour.isEmpty ? face.bounds.midX : face.contour.center.x
@@ -229,7 +229,11 @@ enum Reshaper {
         // with the hair above it; the move fades out before the brows, so brows, eyes and the rest
         // of the face stay exactly where they are.
         let forehead = value(.forehead)
-        if forehead != 0 {
+        // The top of the photo cuts the forehead (a close-up): the hairline isn't in the picture, so
+        // the move holds on to the top of what is there; with hardly any forehead left, none.
+        let shownHairline = min(hairlineY, imageHeight - fh * 0.04)
+        if forehead != 0, shownHairline - browTop > (hairlineY - browTop) * 0.35 {
+            let hairlineY = shownHairline
             let tall = hairlineY - browTop
             // Above the hairline the move ends within the hair (a short reach), so the top of the head
             // and its outline stay put: the forehead itself gets taller or shorter, not the head.

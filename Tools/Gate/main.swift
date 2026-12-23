@@ -394,7 +394,8 @@ func checkHead(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> 
                 checks += 1
                 if d > 1.6 { failures.append(String(format: "%@ %@ %.0f: %@ moved (%.1f), must stay", name, feature.rawValue, amount * 100, label, d)) }
             }
-            for (label, rect) in moving {
+            // A close-up cut at the top: the forehead above the brows isn't in the photo to measure.
+            for (label, rect) in moving where rect.intersection(source.extent).height > rect.height * 0.6 {
                 let d = meanDiff(source, out, rect)
                 checks += 1
                 if d < 0.6 { failures.append(String(format: "%@ %@ %.0f: %@ hardly changed (%.1f)", name, feature.rawValue, amount * 100, label, d)) }
