@@ -539,6 +539,18 @@ func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis
     for (a, b, c) in [(VNHumanBodyPoseObservation.JointName.leftShoulder, VNHumanBodyPoseObservation.JointName.leftElbow, VNHumanBodyPoseObservation.JointName.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
         // No wrist found: the forearm goes somewhere from the elbow; a forearm-long disc there is arm too.
         if let p = j[a], let q = j[b] { segs.append((p, q)); if let r = j[c] { segs.append((q, r)) } else { elbowsOnly.append(q) } }
+        // An elbow whose shoulder wasn't found (behind hair): the arm is around it.
+        else if let q = j[b] { if let r = j[c] { segs.append((q, r)) } else { elbowsOnly.append(q) } }
+    }
+    // An arm whose elbow wasn't found: where it is isn't known here (raised, bent), so that side of the
+    // body beyond the shoulder can't be judged.
+    var unknownSides: [(x: CGFloat, dir: CGFloat)] = []
+    let ls = j[.leftShoulder], rs = j[.rightShoulder]
+    if let mid = j[.neck]?.x ?? j[.nose]?.x ?? ((ls != nil && rs != nil) ? (ls!.x + rs!.x) / 2 : nil) {
+        for (sh, other, e) in [(ls, rs, VNHumanBodyPoseObservation.JointName.leftElbow), (rs, ls, .rightElbow)] where j[e] == nil {
+            if let sh { unknownSides.append((x: mid + (sh.x - mid) * 0.5, dir: sh.x < mid ? -1 : 1)) }
+            else if let other { unknownSides.append((x: mid, dir: other.x < mid ? 1 : -1)) }
+        }
     }
     func distToSegs(_ p: CGPoint) -> CGFloat {
         let forearm = segs.first.map { hypot($0.1.x - $0.0.x, $0.1.y - $0.0.y) } ?? 0
@@ -620,7 +632,7 @@ func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis
                 if p0 && p1 {
                     person += 1
                     let pt = CGPoint(x: CGFloat(x) / k, y: CGFloat(H - 1 - y) / k)
-                    if feature != .waist && diff > 12 && distToSegs(pt) > armZone * 1.6 {
+                    if feature != .waist && diff > 12 && distToSegs(pt) > armZone * 1.6 && !unknownSides.contains(where: { (pt.x - $0.x) * $0.dir > 0 }) {
                         outfit += 1
                         if dumpOutfit { outfitPoints.append((x, y)) }
                         if analysis.people.enumerated().contains(where: { $0.offset != analysis.mainIndex && $0.element.mask.contains(pt) }) { outfitOthers += 1 }

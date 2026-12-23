@@ -672,11 +672,13 @@ enum Reshaper {
                 func usable(_ f: (half: CGFloat, outline: Bool)?) -> (half: CGFloat, outline: Bool)? {
                     guard let f else { return nil }
                     if f.outline { return f }
-                    return f.half >= typical * 0.6 && f.half <= typical * 1.8 ? f : nil
+                    return f.half >= typical * 0.3 ? f : nil
                 }
                 var sides = found.map(usable)
                 if sides[0] == nil && sides[1] == nil {
-                    sides = [(typical, false), (typical, false)]
+                    // Neither side can be found here (an arm around someone, over a same-coloured
+                    // top): not moved, it would drag whatever lies under it.
+                    continue
                 } else if sides[0] == nil {
                     sides[0] = (min(sides[1]!.half, typical * 1.4), false)
                 } else if sides[1] == nil {

@@ -111,7 +111,11 @@ enum PersonLayer {
         let q: CGFloat = 0.25
         let down = CGAffineTransform(scaleX: q, y: q), up = CGAffineTransform(scaleX: 1 / q, y: 1 / q)
         let smallAmp = amplitude(photo).transformed(by: down)
-        let smallHole = hole.transformed(by: down)
+        // Measured away from the person's edge (loose hair and the soft outline are not the
+        // background's grain).
+        let side = max(extent.width, extent.height)
+        let smallHole = hole.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.015)])
+            .cropped(to: extent).transformed(by: down)
         guard let smallWanted = pushPull(smallAmp.cropped(to: smallAmp.extent.integral), hole: smallHole.cropped(to: smallAmp.extent.integral)) else { return nil }
         let wanted = smallWanted.clampedToExtent().transformed(by: up).cropped(to: extent)
         guard
@@ -126,7 +130,8 @@ enum PersonLayer {
     private static let grainKernel = CIColorKernel(source: """
         kernel vec4 grain(__sample f, __sample n, __sample want, __sample have, __sample hole) {
             // Mean absolute high-pass of uniform noise blurred a little is about 0.12 of its range.
-            float extra = sqrt(max(0.0, want.r * want.r - have.r * have.r));
+            // Only fine grain: never more than a faint sensor noise.
+            float extra = min(0.012, sqrt(max(0.0, want.r * want.r - have.r * have.r)));
             float g = (n.r - 0.5) * extra * 4.0 * hole.r;
             return vec4(clamp(f.rgb + vec3(g), 0.0, 1.0), f.a);
         }
@@ -176,7 +181,7 @@ enum PersonLayer {
             float ang = 0.5 * atan(2.0 * tb, ta - tc);
             vec2 along = vec2(-sin(ang), cos(ang));
             if (dot(along, outward) < 0.0) { along = -along; }
-            float useLine = smoothstep(0.6, 0.85, coh) * smoothstep(0.1, 0.2, strength) * smoothstep(0.25, 0.5, dot(along, outward));
+            float useLine = smoothstep(0.55, 0.8, coh) * smoothstep(0.06, 0.14, strength) * smoothstep(0.25, 0.5, dot(along, outward));
             vec2 dir = normalize(mix(outward, along, useLine)) * stepLen;
             vec2 q = p;
             float found = 0.0;

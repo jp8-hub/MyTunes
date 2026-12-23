@@ -171,7 +171,6 @@ struct PhotoAnalysis {
             guard let w = try? hand.recognizedPoint(.wrist), w.confidence > 0.3 else { return nil }
             return VNImagePointForNormalizedPoint(w.location, Int(size.width), Int(size.height))
         }
-        for i in result.bodies.indices { result.bodies[i].adoptHandWrists(handWrists) }
 
         result.horizonAngle = horizonRequest.results?.first.map { Double($0.angle) }
 
@@ -184,6 +183,13 @@ struct PhotoAnalysis {
             result.splitPeople(people, handler: handler)
         }
         result.findMissed(in: cgImage)
+        // A hand's wrist only for the body of the same person (in a hug the other person's hand is close).
+        for i in result.bodies.indices {
+            let shoulders = [result.bodies[i].joints[.leftShoulder], result.bodies[i].joints[.rightShoulder], result.bodies[i].joints[.neck]].compactMap { $0 }
+            let owner = result.people.first { p in shoulders.contains { p.mask.contains($0) } }
+            let own = owner.map { p in handWrists.filter { p.mask.isNear($0, within: 6) } } ?? (result.people.count > 1 ? [] : handWrists)
+            result.bodies[i].adoptHandWrists(own)
+        }
         result.colours = ColourMap(cgImage)
         // Forearms and hands the cut-out lost (on a light sofa, against a busy wall) are added back
         // from the pose, so reshaping an arm moves all of it.
