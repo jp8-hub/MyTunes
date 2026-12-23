@@ -44,6 +44,9 @@ func untouchedBackground(_ a: CIImage, _ b: CIImage, mask: MaskBitmap, moved: CI
     guard let pa = RGBABitmap(image: a, extent: a.extent), let pb = RGBABitmap(image: b, extent: a.extent) else { return -1 }
     // Where the moved person now stands counts as person (a fuller arm covers a little more).
     let after = moved.flatMap { RGBABitmap(image: $0, extent: a.extent) }
+    // Irregular background next to the person (water, leaves; never lines or other people) is
+    // meant to stretch along with the outline.
+    let stretch = PersonLayer.lastTextureWarp.flatMap { RGBABitmap(image: $0, extent: a.extent) }
     let w = pa.width, h = pa.height, r = Float(max(w, h)) * 0.015
     var changed = 0
     for y in stride(from: 0, to: h, by: 2) {
@@ -56,6 +59,7 @@ func untouchedBackground(_ a: CIImage, _ b: CIImage, mask: MaskBitmap, moved: CI
             }
             if near { continue }
             let o = (y * w + x) * 4
+            if let stretch, stretch.pixels[o] > 0 { continue }
             if let after {
                 var covered = false
                 for (ox, oy) in [(0, 0), (3, 0), (-3, 0), (0, 3), (0, -3)] {
@@ -83,17 +87,17 @@ func checkTools(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis, on
         var moved = false
         for amount in [-1, -0.5, 0.5, 1] where feature.range.contains(amount) {
             checks += 1
-            PersonLayer.lastMovedMask = nil
+            PersonLayer.lastMovedMask = nil; PersonLayer.lastTextureWarp = nil
             let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(feature, amount), cleanPlate: plate)
             if Warper.lastLimited { line.append("\(feature.rawValue)\(Int(amount * 100)) limited") }
             var bg = 0.0
             if let mask = analysis.personBitmap { bg = Warper.backgroundChange(base, edited, mask: mask) }
             // With the person layer the strict check below decides (a longer or fuller body may stand
             // on more of the floor; that's the person, not changed background).
-            let layered = plate != nil && feature.group == .body && PersonLayer.lastMovedMask != nil
+            let layered = plate != nil && PersonLayer.lastMovedMask != nil && (feature.group == .body || PersonLayer.lastTextureWarp != nil)
             if bg > 0.01 && !layered { failures.append(String(format: "%@ %@ %+d: background changed %.1f%%", name, feature.rawValue, Int(amount * 100), bg * 100)) }
             // Person layer: the background away from the person is exactly as it was.
-            if plate != nil, let mask = analysis.personBitmap, feature.group == .body, PersonLayer.lastMovedMask != nil {
+            if layered, let mask = analysis.personBitmap {
                 checks += 1
                 let touched = untouchedBackground(base, edited, mask: mask, moved: PersonLayer.lastMovedMask)
                 if touched > 0, let dir = ProcessInfo.processInfo.environment["GATE_DUMP"] {
@@ -494,7 +498,7 @@ func checkLiquify(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) 
     let push = LiquifyPush(from: from, to: to, radius: 0.05)
     let plate = PersonLayer.cleanPlate(source, analysis: analysis)
     let base = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), cleanPlate: plate)
-    PersonLayer.lastMovedMask = nil
+    PersonLayer.lastMovedMask = nil; PersonLayer.lastTextureWarp = nil
     let edited = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), pushes: [push], cleanPlate: plate)
     let sx = source.extent.width / size.width, sy = source.extent.height / size.height
     let r = long * 0.06
@@ -562,6 +566,8 @@ func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis
     for feature in [EditFeature.arms, .upperArms, .waist] where available.contains(feature) {
         let r = recipe(feature, -1)
         let edited = PhotoEditor.render(source, analysis: analysis, recipe: r, cleanPlate: plate)
+        // Where the background is meant to stretch along (irregular texture, no lines), it may move.
+        let stretchMap = PersonLayer.lastTextureWarp.flatMap { RGBABitmap(image: $0, extent: source.extent) }
         guard let after = RGBABitmap(image: edited, extent: source.extent), let movedCI = PersonLayer.lastMovedMask,
               let now = RGBABitmap(image: movedCI, extent: source.extent) else { continue }
         checks += 1
@@ -626,7 +632,8 @@ func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis
                     background += 1
                     // Beyond 5 px of either outline: must be exactly the photo.
                     let nearOutline = [(5, 0), (-5, 0), (0, 5), (0, -5)].contains { isPerson(was, x + $0.0, y + $0.1) || isPerson(now, x + $0.0, y + $0.1) }
-                    if !nearOutline && diff > 12 { farBackground += 1 }
+                    let stretches = stretchMap.map { $0.pixels[(y * $0.width + x) * 4] > 5 } ?? false
+                    if !nearOutline && !stretches && diff > 12 { farBackground += 1 }
                     if !nearOutline, [(12, 0), (-12, 0)].contains(where: { isPerson(was, min(W - 1, max(0, x + $0.0)), y) }) { ringLap += lap(before, x, y); ring += 1 }
                 }
             }
