@@ -165,6 +165,7 @@ struct TuneSlider: View {
     let range: ClosedRange<Double>
     var onReset: () -> Void = {}
     @State private var dragging = false
+    @State private var sideways: Bool?
 
     private let knob: CGFloat = 24
 
@@ -194,17 +195,25 @@ struct TuneSlider: View {
                     .position(x: x, y: geo.size.height / 2)
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
+            // A finger that moves up or down is scrolling the panel, not setting the value: only a
+            // sideways drag moves the slider (scrolling past a slider used to change it by accident).
+            .gesture(DragGesture(minimumDistance: 8)
                 .onChanged { g in
+                    if sideways == nil { sideways = abs(g.translation.width) > abs(g.translation.height) }
+                    guard sideways == true else { return }
                     if !dragging { withAnimation(.snappy(duration: 0.15)) { dragging = true } }
                     let f = min(max((g.location.x - knob / 2) / max(width, 1), 0), 1)
                     value = range.lowerBound + Double(f) * span
                 }
-                .onEnded { _ in withAnimation(.snappy(duration: 0.2)) { dragging = false } })
+                .onEnded { _ in
+                    sideways = nil
+                    withAnimation(.snappy(duration: 0.2)) { dragging = false }
+                })
             .simultaneousGesture(TapGesture(count: 2).onEnded { onReset() })
         }
         .frame(height: 30)
         .accessibilityElement()
+        .accessibilityValue(Text("\(Int((value * 100).rounded()))"))
         .accessibilityAdjustableAction { direction in
             let step = (range.upperBound - range.lowerBound) / 20
             switch direction {
