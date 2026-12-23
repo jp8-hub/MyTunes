@@ -116,9 +116,12 @@ enum PhotoEditor {
         // patches from nearby looks best. Straight lines and patterns (bricks, tiles, kerbs, fences):
         // the AI fill, which continues them.
         let (coherence, holeShare) = structure(of: source, ring: ring, hole: region)
-        if surroundings > 0.006, fill < surroundings * 0.85, coherence < 0.3, holeShare < 0.1 {
-            Diag.log(String(format: "Erase: random texture around (lines %.2f, hole %.1f%%): copying real texture", coherence, holeShare * 100))
-            return Inpainter.fill(source, hole: hole, protect: protect, avoid: avoid)
+        // Random texture (grass, gravel, carpet) around a small hole: the AI fill still decides what is
+        // there (so the spot makes sense with its surroundings: light, shapes, edges running through),
+        // and the grain of real patches from nearby replaces its too-smooth detail entirely.
+        let randomTexture = surroundings > 0.006 && fill < surroundings * 0.85 && coherence < 0.3 && holeShare < 0.1
+        if randomTexture {
+            Diag.log(String(format: "Erase: random texture around (lines %.2f, hole %.1f%%): AI fill with real grain", coherence, holeShare * 100))
         }
         if coherence >= 0.3 {
             Diag.log(String(format: "Erase: lines or pattern around (%.2f): AI fill kept", coherence))
@@ -129,7 +132,7 @@ enum PhotoEditor {
             return filled
         }
         // How much of the AI's own (too smooth) detail to swap for real texture.
-        let swap = CGFloat(min(1, max(0, 2 * (1 - fill / surroundings))))
+        let swap = randomTexture ? 1 : CGFloat(min(1, max(0, 2 * (1 - fill / surroundings))))
         let copied = Inpainter.fill(source, hole: hole, protect: protect, avoid: avoid)
         // AI fill + swap × (texture of the copy − texture of the AI fill): the AI keeps the colours and
         // shapes, the copy brings the grain.

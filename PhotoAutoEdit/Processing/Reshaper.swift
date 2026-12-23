@@ -74,8 +74,9 @@ enum Reshaper {
             var ops: [WarpOp] = []
             ops += waist(body, mask: mask, colours: analysis.colours, value: recipe.amount(.waist))
             ops += shoulders(body, mask: mask, value: recipe.amount(.shoulders))
-            ops += arms(body, mask: mask, colours: analysis.colours, value: recipe.amount(.arms))
-            ops += upperArms(body, mask: mask, colours: analysis.colours, value: recipe.amount(.upperArms))
+            let armOps = arms(body, mask: mask, colours: analysis.colours, value: recipe.amount(.arms))
+                + upperArms(body, mask: mask, colours: analysis.colours, value: recipe.amount(.upperArms))
+            ops += keepingFaces(armOps, faces: analysis.faces)
             ops += hips(body, mask: mask, value: recipe.amount(.hips))
             ops += legWidth(body, mask: mask, value: recipe.amount(.legWidth))
             // Hard limits: no move bigger than a small part of the body, no reach beyond it, and
@@ -380,6 +381,27 @@ enum Reshaper {
         }
     }
 
+    /// An arm move never reaches a face (an arm raised to the head, a hand at the chin): it gets
+    /// smaller near one, and is left out right next to it.
+    private static func keepingFaces(_ ops: [WarpOp], faces: [FaceInfo]) -> [WarpOp] {
+        ops.compactMap { op -> WarpOp? in
+            var op = op
+            for face in faces {
+                let box = face.bounds.insetBy(dx: -face.bounds.width * 0.08, dy: -face.bounds.height * 0.08)
+                let dx = max(box.minX - op.center.x, 0, op.center.x - box.maxX)
+                let dy = max(box.minY - op.center.y, 0, op.center.y - box.maxY)
+                let distance = hypot(dx, dy)
+                let reach = max(op.reachInside, op.reachOutside, op.reachAlong) * 2.45
+                guard distance < reach else { continue }
+                let k = distance / reach
+                if k < 0.35 { return nil }
+                op.reachInside *= k; op.reachOutside *= k; op.reachAlong *= k
+                if case .push(let direction, let shift) = op.kind { op.kind = .push(direction: direction, shift: shift * k) }
+            }
+            return op
+        }
+    }
+
     private static func waist(_ body: BodyInfo, mask: MaskBitmap?, colours: ColourMap?, value: Double) -> [WarpOp] {
         guard value != 0, let t = torso(body) else { return [] }
         let v = CGFloat(value)
@@ -601,7 +623,9 @@ enum Reshaper {
                     // Free, but the body close behind a gap: the move ends before the body.
                     var outside = half * (side.outline ? 1.1 : (sideView ? 0.6 : 0.5))
                     if side.outline, let gap = gapBeyond(edge, outward, within: outside * 2.45, mask: mask) {
-                        outside = max(half * 0.3, gap / 2.6)
+                        // The body just across a narrow gap must not be dragged along (from the side the
+                        // arm often hangs right in front of the chest): the move ends inside the gap.
+                        outside = sideView ? max(1, gap / 2.6) : max(half * 0.3, gap / 2.6)
                     }
                     let samples: CGFloat = upper ? 4 : 3
                     ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? (sideView ? 0.62 : 0.42) : (sideView ? 0.32 : 0.22)) * gentle,
