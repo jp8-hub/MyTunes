@@ -810,12 +810,13 @@ enum Reshaper {
         let length = torsoLength.map { $0 * 0.45 } ?? (shoulderWidth(body) ?? 0) * 0.75
         guard length > 8 else { return nil }
         var end: CGPoint?
-        for k in stride(from: CGFloat(0.25), through: 1, by: 0.125) {
+        for k in stride(from: CGFloat(0.15), through: 1, by: 0.05) {
             let p = CGPoint(x: shoulder.x, y: shoulder.y - length * k)
-            guard p.y > 0, mask.contains(p) else { break }
+            guard p.y > 1, mask.contains(p) else { break }
             end = p
         }
-        guard let end, shoulder.y - end.y > length * 0.25 else { return nil }
+        // A photo cut a little below the shoulders still shows a piece of upper arm worth slimming.
+        guard let end, shoulder.y - end.y > length * 0.18 else { return nil }
         return end
     }
 
