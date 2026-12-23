@@ -477,9 +477,38 @@ enum Reshaper {
             }
             return ops
         }
+        // From the front. A hand on the hip or an arm hanging against the side: the outline found
+        // there is the arm's, not the waist's. The waist's edge is where the arm begins, and the arm
+        // is carried along with it in one piece (it keeps its shape, the strip beside it is filled).
+        let armHalf = t.length * 0.075
+        var armSegments: [(CGPoint, CGPoint)] = []
+        for (s1, e1, w1) in [(Joint.leftShoulder, Joint.leftElbow, Joint.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
+            if let a = body.joints[s1], let b = body.joints[e1] { armSegments.append((a, b)); if let c = body.joints[w1] { armSegments.append((b, c)) } }
+            else if let b = body.joints[e1], let c = body.joints[w1] { armSegments.append((b, c)) }
+        }
+        func nearArm(_ p: CGPoint) -> Bool {
+            armSegments.contains { (a, b) in
+                let d = CGVector(dx: b.x - a.x, dy: b.y - a.y); let l = max(1, d.dx * d.dx + d.dy * d.dy)
+                let k = max(0, min(1, ((p.x - a.x) * d.dx + (p.y - a.y) * d.dy) / l))
+                return hypot(p.x - (a.x + d.dx * k), p.y - (a.y + d.dy * k)) < armHalf
+            }
+        }
         return sides(at: point, across: across, mask: mask, maxDistance: t.length * 0.6, typicalHalf: typical).map { side in
-            .pull(side.edge, toward: side.inward, by: -v * side.half * 0.2,
-                  inside: side.half * 0.5, outside: side.half * 0.9, along: t.length * 0.3)
+            let dir = CGVector(dx: -side.inward.dx, dy: -side.inward.dy)
+            var entry: CGFloat?
+            var s: CGFloat = typical * 0.55
+            while s < side.half {
+                if nearArm(CGPoint(x: point.x + dir.dx * s, y: point.y + dir.dy * s)) { entry = s; break }
+                s += max(1, side.half / 60)
+            }
+            if let entry, side.half - entry > armHalf * 0.5 {
+                let edge = CGPoint(x: point.x + dir.dx * entry, y: point.y + dir.dy * entry)
+                if ProcessInfo.processInfo.environment["ARMDBG"] != nil { print("waist: arm at side", Int(entry), "of", Int(side.half)) }
+                return .pull(edge, toward: side.inward, by: -v * entry * 0.2,
+                             inside: entry * 0.5, outside: (side.half - entry) * 1.15 + armHalf, along: t.length * 0.3)
+            }
+            return .pull(side.edge, toward: side.inward, by: -v * side.half * 0.2,
+                         inside: side.half * 0.5, outside: side.half * 0.9, along: t.length * 0.3)
         }
     }
 
