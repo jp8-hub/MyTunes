@@ -380,6 +380,19 @@ struct PhotoAnalysis {
             return (box.width + box.height) * CGFloat(min(body.joints.count, 12))
         }
         let usable = bodies.filter { $0.joints.count >= 4 }
+        // The person being edited (the one tapped, or the main one): their own skeleton, never the
+        // biggest one of someone beside them.
+        if let i = mainIndex, people.indices.contains(i) {
+            let mask = people[i].mask
+            func inside(_ body: BodyInfo) -> CGFloat {
+                let pts = Array(body.joints.values)
+                return pts.isEmpty ? 0 : CGFloat(pts.filter { mask.contains($0) }.count) / CGFloat(pts.count)
+            }
+            let theirs = usable.filter { inside($0) > 0.6 }
+            if let best = (theirs.filter(\.hasTorso).isEmpty ? theirs : theirs.filter(\.hasTorso)).max(by: { score($0) < score($1) }) {
+                return best
+            }
+        }
         // A body with shoulders or hips beats one where only the head was found.
         let withTorso = usable.filter(\.hasTorso)
         return (withTorso.isEmpty ? usable : withTorso).max { score($0) < score($1) }
