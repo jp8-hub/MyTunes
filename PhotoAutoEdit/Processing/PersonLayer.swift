@@ -92,6 +92,46 @@ enum PersonLayer {
 
     /// The photo with the person's area (a little wider) filled by carrying the nearest real
     /// background in along the outline's normal: lines crossing the outline continue.
+    /// Fine grain like the photo's beside the hole, added to `fill` (only where it's missing).
+    static func withGrain(_ fill: CIImage, photo: CIImage, hole: CIImage) -> CIImage? {
+        let extent = photo.extent
+        func blur(_ a: CIImage, _ sigma: CGFloat) -> CIImage { a.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: extent) }
+        func luma(_ a: CIImage) -> CIImage {
+            a.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0.3, y: 0.59, z: 0.11, w: 0),
+                                                           "inputGVector": CIVector(x: 0.3, y: 0.59, z: 0.11, w: 0),
+                                                           "inputBVector": CIVector(x: 0.3, y: 0.59, z: 0.11, w: 0)]).cropped(to: extent)
+        }
+        func amplitude(_ a: CIImage) -> CIImage {
+            let l = luma(a)
+            let hp = l.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: blur(l, 1.2)]).cropped(to: extent)
+            return blur(hp, 3)
+        }
+        // How grainy the photo is around the hole, carried into it (worked out on a quarter-size
+        // map: the level changes slowly, and full size would cost a lot of memory on the phone).
+        let q: CGFloat = 0.25
+        let down = CGAffineTransform(scaleX: q, y: q), up = CGAffineTransform(scaleX: 1 / q, y: 1 / q)
+        let smallAmp = amplitude(photo).transformed(by: down)
+        let smallHole = hole.transformed(by: down)
+        guard let smallWanted = pushPull(smallAmp.cropped(to: smallAmp.extent.integral), hole: smallHole.cropped(to: smallAmp.extent.integral)) else { return nil }
+        let wanted = smallWanted.clampedToExtent().transformed(by: up).cropped(to: extent)
+        guard
+              let noise = CIFilter(name: "CIRandomGenerator")?.outputImage,
+              let k = grainKernel else { return nil }
+        let have = amplitude(fill)
+        let n = luma(noise.cropped(to: extent)).applyingGaussianBlur(sigma: 0.5).cropped(to: extent)
+        guard let out = k.apply(extent: extent, arguments: [fill, n, wanted, have, hole]) else { return nil }
+        return out
+    }
+
+    private static let grainKernel = CIColorKernel(source: """
+        kernel vec4 grain(__sample f, __sample n, __sample want, __sample have, __sample hole) {
+            // Mean absolute high-pass of uniform noise blurred a little is about 0.12 of its range.
+            float extra = sqrt(max(0.0, want.r * want.r - have.r * have.r));
+            float g = (n.r - 0.5) * extra * 4.0 * hole.r;
+            return vec4(clamp(f.rgb + vec3(g), 0.0, 1.0), f.a);
+        }
+        """)
+
     static func extruded(_ image: CIImage, mask: CIImage, side: CGFloat, lineOnly: Bool = false) -> CIImage? {
         let extent = image.extent
         let hole = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.006)]).cropped(to: extent)
@@ -493,7 +533,13 @@ enum PersonLayer {
            let ext = extruded(image, mask: mask, side: side, lineOnly: ProcessInfo.processInfo.environment["OLDEXT"] == nil) {
             plateUsed = ProcessInfo.processInfo.environment["OLDEXT"] == nil ? ext.composited(over: plateUsed).cropped(to: extent) : ext
         }
-        let matched = matching(plateUsed, to: image, area: gone, around: beside)
+        var matched = matching(plateUsed, to: image, area: gone, around: beside)
+        // The fill comes from a smaller picture and is smoother than the photo at full size: the
+        // photo's own fine grain (sensor noise, wall texture) is added back at the level of the
+        // background right beside the strip, so the strip doesn't show as a smooth soft band.
+        if ProcessInfo.processInfo.environment["NOGRAIN"] == nil, let grained = withGrain(matched, photo: image, hole: personFringe.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: gone]).cropped(to: extent)) {
+            matched = grained
+        }
         let filledBackground = matched.cropped(to: extent)
             .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: gone])
         // Narrow gaps between two parts of the person (an armpit, an arm resting on the body): what
