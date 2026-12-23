@@ -140,6 +140,38 @@ struct PhotoAnalysis {
         editsAllBodies ? bodies.filter { $0.joints.count >= 4 && $0.hasTorso } : [mainBody].compactMap { $0 }
     }
 
+    /// A head the body pose found, turned to the side (a profile), where face detection found no
+    /// face: a rough face from the nose, eye and ear, for the head-shape tools only (head size and
+    /// height, forehead, chin). Make-up and the eye tools need the real face and leave it alone.
+    var poseFaces: [FaceInfo] {
+        var result: [FaceInfo] = []
+        for body in bodiesToEdit {
+            let j = body.joints
+            guard let nose = j[.nose], let ear = j[.leftEar] ?? j[.rightEar] else { continue }
+            // A profile: one ear (the other one is behind the head).
+            guard j[.leftEar] == nil || j[.rightEar] == nil else { continue }
+            let eye = j[.leftEye] ?? j[.rightEye] ?? CGPoint(x: nose.x * 0.75 + ear.x * 0.25, y: nose.y + abs(nose.x - ear.x) * 0.15)
+            let half = hypot(nose.x - ear.x, nose.y - ear.y)
+            guard half > 6 else { continue }
+            let centre = CGPoint(x: (nose.x + ear.x) / 2, y: (eye.y + ear.y) / 2)
+            if faces.contains(where: { $0.bounds.insetBy(dx: -$0.bounds.width * 0.4, dy: -$0.bounds.height * 0.4).contains(centre) }) { continue }
+            let dir: CGFloat = nose.x >= ear.x ? 1 : -1
+            let fh = half * 1.9, fw = half * 1.25
+            let chin = CGPoint(x: nose.x - dir * half * 0.2, y: eye.y - fh * 0.62)
+            let jaw = CGPoint(x: ear.x + dir * half * 0.1, y: eye.y - fh * 0.42)
+            let bounds = CGRect(x: min(nose.x, ear.x) - half * 0.1, y: chin.y, width: fw, height: fh)
+            let noseTip = CGPoint(x: nose.x, y: eye.y - fh * 0.2)
+            var face = FaceInfo(bounds: bounds,
+                                leftEye: [CGPoint(x: eye.x - 2, y: eye.y), CGPoint(x: eye.x, y: eye.y + 1), CGPoint(x: eye.x + 2, y: eye.y)],
+                                rightEye: [], nose: [CGPoint(x: noseTip.x, y: noseTip.y), CGPoint(x: noseTip.x - dir * half * 0.15, y: eye.y - fh * 0.05)],
+                                innerLips: [], outerLips: [],
+                                contour: [jaw, CGPoint(x: (jaw.x + chin.x) / 2, y: (jaw.y + chin.y) / 2 - fh * 0.04), chin])
+            face.sunglasses = false
+            result.append(face)
+        }
+        return result
+    }
+
     static func analyze(_ cgImage: CGImage) -> PhotoAnalysis {
         let size = CGSize(width: cgImage.width, height: cgImage.height)
         var result = PhotoAnalysis(size: size)

@@ -17,6 +17,15 @@ enum Reshaper {
                    !mask.isNear(face.bounds.center, within: max(6, face.bounds.width * 0.5)) { continue }
                 plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap, imageHeight: analysis.size.height)
             }
+            // A head seen from the side, where no face was found: the head-shape tools still work on it.
+            var headOnly = recipe
+            for feature in EditFeature.allCases where feature.group == .face && feature.isShape
+                && ![EditFeature.faceSize, .faceHeight, .forehead, .chin].contains(feature) {
+                headOnly[feature] = FeatureSetting(enabled: true, amount: 0)
+            }
+            for face in analysis.poseFaces {
+                plan.ops += faceOps(face, recipe: headOnly, mask: analysis.personBitmap, imageHeight: analysis.size.height)
+            }
         }
         if recipe.isGroupEnabled(.body) {
           // No skeleton found (common in tight, cut-off group shots): shoulders guessed from the face
