@@ -226,7 +226,8 @@ enum Reshaper {
             let tall = hairlineY - browTop
             // Above the hairline the move ends within the hair (a short reach), so the top of the head
             // and its outline stay put: the forehead itself gets taller or shorter, not the head.
-            ops.append(.pull(CGPoint(x: centreX, y: hairlineY), toward: CGVector(dx: 0, dy: 1), by: forehead * fh * 0.06,
+            // A small face (a full-body photo) still shows the change: a few pixels at least.
+            ops.append(.pull(CGPoint(x: centreX, y: hairlineY), toward: CGVector(dx: 0, dy: 1), by: forehead * max(fh * 0.08, min(fh * 0.14, 4)),
                              inside: fh * 0.1, outside: tall * 0.45, along: fw * 0.42))
         }
 
