@@ -92,7 +92,7 @@ enum PersonLayer {
 
     /// The photo with the person's area (a little wider) filled by carrying the nearest real
     /// background in along the outline's normal: lines crossing the outline continue.
-    static func extruded(_ image: CIImage, mask: CIImage, side: CGFloat) -> CIImage? {
+    static func extruded(_ image: CIImage, mask: CIImage, side: CGFloat, lineOnly: Bool = false) -> CIImage? {
         let extent = image.extent
         let hole = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.006)]).cropped(to: extent)
         let soft = hole.clampedToExtent().applyingGaussianBlur(sigma: Double(max(2, side * 0.01))).cropped(to: extent)
@@ -113,11 +113,11 @@ enum PersonLayer {
             lines = spread
         }
         return kernel.apply(extent: extent, roiCallback: { _, r in r.insetBy(dx: -side * 0.1, dy: -side * 0.1) },
-                            arguments: [image.clampedToExtent(), soft.clampedToExtent(), hole.clampedToExtent(), lines.clampedToExtent(), step])?.cropped(to: extent)
+                            arguments: [image.clampedToExtent(), soft.clampedToExtent(), hole.clampedToExtent(), lines.clampedToExtent(), step, lineOnly ? 1 : 0])?.cropped(to: extent)
     }
 
     private static let extrudeKernel = CIKernel(source: """
-        kernel vec4 extrude(sampler src, sampler soft, sampler hole, sampler lines, float stepLen) {
+        kernel vec4 extrude(sampler src, sampler soft, sampler hole, sampler lines, float stepLen, float lineOnly) {
             vec2 p = destCoord();
             if (sample(hole, samplerTransform(hole, p)).r < 0.5) { return sample(src, samplerTransform(src, p)); }
             float l = sample(soft, samplerTransform(soft, p + vec2(-2.0, 0.0))).r;
@@ -125,7 +125,7 @@ enum PersonLayer {
             float d = sample(soft, samplerTransform(soft, p + vec2(0.0, -2.0))).r;
             float u = sample(soft, samplerTransform(soft, p + vec2(0.0, 2.0))).r;
             vec2 g = vec2(r - l, u - d);
-            if (length(g) < 0.00001) { return sample(src, samplerTransform(src, p)); }
+            if (length(g) < 0.00001) { return lineOnly > 0.5 ? vec4(0.0) : sample(src, samplerTransform(src, p)); }
             vec2 outward = -normalize(g);
             // Along the background's line where it has one clear direction.
             vec4 t = sample(lines, samplerTransform(lines, p));
@@ -136,7 +136,7 @@ enum PersonLayer {
             float ang = 0.5 * atan(2.0 * tb, ta - tc);
             vec2 along = vec2(-sin(ang), cos(ang));
             if (dot(along, outward) < 0.0) { along = -along; }
-            float useLine = smoothstep(0.5, 0.8, coh) * smoothstep(0.04, 0.1, strength) * smoothstep(0.25, 0.5, dot(along, outward));
+            float useLine = smoothstep(0.6, 0.85, coh) * smoothstep(0.1, 0.2, strength) * smoothstep(0.25, 0.5, dot(along, outward));
             vec2 dir = normalize(mix(outward, along, useLine)) * stepLen;
             vec2 q = p;
             float found = 0.0;
@@ -147,7 +147,12 @@ enum PersonLayer {
                 }
             }
             q += dir * 1.5;
-            return sample(src, samplerTransform(src, q));
+            vec4 c = sample(src, samplerTransform(src, q));
+            // Carried straight in only where a real line crosses the outline; elsewhere (a blurred,
+            // uneven background) carrying the edge pixels in left visible streaks: weight 0 there,
+            // and the textured fill shows instead.
+            float w = mix(lineOnly, 1.0, 0.0) > 0.5 ? useLine : 1.0;
+            return vec4(c.rgb * w, w);
         }
         """)
 
@@ -250,10 +255,10 @@ enum PersonLayer {
     /// a pale or dark band, a colour patch), and how much flatter the strip is than the background
     /// beside it (a smeared, blurred patch in a textured background). In 0–255 steps of brightness,
     /// with flatness counted in as well; above about 6 the strip can be seen.
-    static func seam(in result: CIImage, original: CIImage, strip: CIImage, opened: CIImage, person: CIImage, area: CGRect) -> Double {
+    static func seam(in result: CIImage, original: CIImage, clean: CIImage? = nil, strip: CIImage, opened: CIImage, person: CIImage, area: CGRect) -> Double {
         let box = area.integral
         guard !box.isNull, box.width > 8, box.height > 8,
-              let r = RGBABitmap(image: result, extent: box), let q = RGBABitmap(image: original, extent: box), let g = RGBABitmap(image: strip, extent: box),
+              let r = RGBABitmap(image: result, extent: box), let q = RGBABitmap(image: clean ?? original, extent: box), let g = RGBABitmap(image: strip, extent: box),
               let m = RGBABitmap(image: person, extent: box), let u = RGBABitmap(image: opened, extent: box) else { return 0 }
         let w = r.width, h = r.height
         let side = max(result.extent.width, result.extent.height)
@@ -306,8 +311,8 @@ enum PersonLayer {
         // Large soft patches (a grey cloud on a plain wall): the background beside the person, blurred,
         // against the photo before, blurred. Any lasting shift of brightness there shows.
         var patch = 0.0
-        if let rb = RGBABitmap(image: result.clampedToExtent().applyingGaussianBlur(sigma: Double(side * 0.006)).cropped(to: result.extent), extent: box),
-           let qb = RGBABitmap(image: original.clampedToExtent().applyingGaussianBlur(sigma: Double(side * 0.006)).cropped(to: original.extent), extent: box) {
+        if let rb = RGBABitmap(image: result.clampedToExtent().applyingGaussianBlur(sigma: Double(side * 0.015)).cropped(to: result.extent), extent: box),
+           let qb = RGBABitmap(image: original.clampedToExtent().applyingGaussianBlur(sigma: Double(side * 0.015)).cropped(to: original.extent), extent: box) {
             var diffs: [Float] = []
             for y in Swift.stride(from: 0, to: h, by: stride_ * 2) {
                 for x in Swift.stride(from: 0, to: w, by: stride_ * 2) {
@@ -457,31 +462,36 @@ enum PersonLayer {
         // side of a move) must not swap a whole band of real background along the outline for the
         // filled plate (that showed as a pale band beside the body at any strength).
         let opened = goneRaw.applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: max(1, side * 0.0012)])
-            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0052)]).cropped(to: extent)
+            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0075)]).cropped(to: extent)
         let gone = goneRaw.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: opened])
             .applyingGaussianBlur(sigma: Double(max(1, side * 0.002)))
             .cropped(to: extent)
-            // Only where the person really was (and their soft edge): real background next to the
-            // uncovered strip stays the photo's own, never the filled plate (that looked blurred).
+            // Only where the person really was, with their whole soft edge: the old outline's dark
+            // fringe (hair, a dark dress, the soft cut-out edge) is replaced too, or it stayed as a
+            // grey shadow line beside the slimmer body. Further out the background is the photo's own.
             .applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey:
-                mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0035)]).cropped(to: extent)])
+                mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.007)]).cropped(to: extent)])
             .cropped(to: extent)
         // The real background that stays visible right beside the uncovered strip (never the person).
         let personNow = mask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: movedMask])
             .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0015)])
             .cropped(to: extent)
+        // The clean background the fill's brightness is matched to: beyond the person's soft dark
+        // fringe (matching to that fringe darkened the whole strip into a shadow).
+        let personFringe = personNow.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.0065)])
+            .cropped(to: extent)
         let ring = gone.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey:
-                gone.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.006)]).cropped(to: extent)])
+                gone.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.013)]).cropped(to: extent)])
             .applyingFilter("CIColorClamp").cropped(to: extent)   // wider − strip
-        let beside = personNow.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: ring])
+        let beside = personFringe.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: ring])
             .applyingFilter("CIColorClamp").cropped(to: extent)   // ring − person
         // Where lines cross the outline (a chair back, a sofa edge, a door frame), the strip is
         // filled by carrying the real background straight in across the outline, so every line
         // simply continues; copied patches broke those lines into blobs.
         var plateUsed = plate.cropped(to: extent)
         if ProcessInfo.processInfo.environment["NOEXTRUDE"] == nil,
-           let ext = extruded(image, mask: mask, side: side) {
-            plateUsed = ext
+           let ext = extruded(image, mask: mask, side: side, lineOnly: ProcessInfo.processInfo.environment["OLDEXT"] == nil) {
+            plateUsed = ProcessInfo.processInfo.environment["OLDEXT"] == nil ? ext.composited(over: plateUsed).cropped(to: extent) : ext
         }
         let matched = matching(plateUsed, to: image, area: gone, around: beside)
         let filledBackground = matched.cropped(to: extent)
@@ -514,7 +524,7 @@ enum PersonLayer {
         // irregular texture can't be seen; a filled strip in it could. Straight lines and smooth
         // surfaces (a door frame, a wall) are never bent: those keep the fill, which is clean there.
         var background = filledBackground
-        if ProcessInfo.processInfo.environment["NOTEXWARP"] == nil,
+        if ProcessInfo.processInfo.environment["TEXWARP"] != nil,
            var w = textureWeight(plate.cropped(to: extent), side: side) {
             let zone = mask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: movedMask])
                 .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.03)])
@@ -528,7 +538,7 @@ enum PersonLayer {
             wide.ops = free.ops.map { var o = $0; o.reachOutside = max(o.reachOutside * 3, o.reachInside); return o }
             // Stretched is the clean background without the person (their soft dark edge and stray
             // hair would otherwise be dragged out over the wall as a grey shadow).
-            let cleanBackground = plate.cropped(to: extent)
+            let cleanBackground = ProcessInfo.processInfo.environment["OLDSTRETCH"] != nil ? image : plate.cropped(to: extent)
             let stretched = Warper.applyUnchecked(wide, to: cleanBackground)
             background = stretched.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
                                                                                     kCIInputMaskImageKey: w]).cropped(to: extent)
@@ -538,7 +548,7 @@ enum PersonLayer {
         let layered = movedPerson.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
                                                                                  kCIInputMaskImageKey: keep])
             .cropped(to: extent)
-        lastSeam = seam(in: layered, original: image, strip: gone, opened: goneRaw, person: personNow, area: plan.ops.reduce(CGRect.null) { $0.union($1.bounds) }
+        lastSeam = seam(in: layered, original: image, clean: matched.cropped(to: extent).applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.007)]).cropped(to: extent)]).cropped(to: extent), strip: gone, opened: goneRaw, person: personNow, area: plan.ops.reduce(CGRect.null) { $0.union($1.bounds) }
             .offsetBy(dx: extent.minX, dy: extent.minY).insetBy(dx: -side * 0.01, dy: -side * 0.01).intersection(extent))
         // Nothing can change beyond where the moves reach: there the photo stays exactly as it was.
         var reach = CGRect.null
