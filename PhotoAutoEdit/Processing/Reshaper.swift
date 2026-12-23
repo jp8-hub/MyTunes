@@ -80,8 +80,13 @@ enum Reshaper {
             ops += legWidth(body, mask: mask, value: recipe.amount(.legWidth))
             // Hard limits: no move bigger than a small part of the body, no reach beyond it, and
             // nothing that starts away from the person (a wrong joint must not move the room).
+            // From the side the shoulders overlap, so the body's scale (from their width) is far too
+            // small there: the torso's length sets the limits instead, or the moves stay invisible.
+            var limitScale = scale
+            if facing(body, mask: mask) != 0, let t = torso(body) { limitScale = max(scale, min(t.length * 0.7, scale * 2.5)) }
             plan.ops += ops.compactMap { op -> WarpOp? in
                 var op = op
+                let scale = limitScale
                 if let mask, !mask.isNear(op.center, within: scale * 0.15) { return nil }
                 op.reachInside = min(op.reachInside, scale * 0.6)
                 op.reachOutside = min(op.reachOutside, scale * 0.6)
@@ -167,7 +172,7 @@ enum Reshaper {
         }
 
         // Jawline: the jaw contour from the angle below the ear down towards the chin is pulled in
-        // and slightly up (sharper, slimmer) or out (softer). Strongest at the jaw angle, fading to
+        // and slightly up (minus: slimmer, sharper) or out (plus: softer). Strongest at the jaw angle, fading to
         // nothing at the chin itself, so the chin keeps its shape (it has its own tool).
         let jaw = value(.jawline)
         if jaw != 0 {
@@ -179,7 +184,7 @@ enum Reshaper {
                     // A face turned down or sideways brings the nose close to the jaw: never move it.
                     if face.nose.count > 2, face.nose.boundingBox.insetBy(dx: -fw * 0.14, dy: -fw * 0.1).contains(CGPoint(x: x, y: y)) { continue }
                     ops.append(.pull(CGPoint(x: x, y: y), toward: CGVector(dx: -side, dy: 0.35),
-                                     by: jaw * fw * 0.055 * share,
+                                     by: -jaw * fw * 0.055 * share,
                                      inside: fw * 0.07, outside: fw * 0.09, along: fh * 0.065))
                 }
             }
@@ -385,11 +390,31 @@ enum Reshaper {
         let typical = (shoulderWidth(body) ?? t.length * 0.7) * 0.4
         let face = facing(body, mask: mask)
         if face != 0 {
-            // From the side the waist is the belly in front and the small of the back behind: the belly
-            // is pulled in along its whole height (navel and below), the back a little, so the side
-            // view really gets flatter, not just a dent at one spot.
+            // From the side the whole body gets slimmer, not one dent at the waist: the front (belly,
+            // below the bust less) and the back are pulled in from the hips up to the chest, at close
+            // levels that overlap, so the outline stays smooth. An arm beside or over the body keeps its
+            // shape: a move that would reach it stops short of it.
             var ops: [WarpOp] = []
-            for (level, share) in [(0.14, 0.8), (0.28, 1.0), (0.42, 0.55)] as [(CGFloat, CGFloat)] {
+            let armHalf = t.length * 0.09
+            var armSegments: [(CGPoint, CGPoint)] = []
+            for (s1, e1, w1) in [(Joint.leftShoulder, Joint.leftElbow, Joint.leftWrist), (.rightShoulder, .rightElbow, .rightWrist)] {
+                if let a = body.joints[s1], let b = body.joints[e1] { armSegments.append((a, b)); if let c = body.joints[w1] { armSegments.append((b, c)) } }
+                else if let b = body.joints[e1], let c = body.joints[w1] { armSegments.append((b, c)) }
+            }
+            // How far inside the body (along `inward`) an arm lies over it. An arm outside the outline
+            // (hanging in front of the belly, with a gap) isn't reached by the inside of the move.
+            func armDistance(_ p: CGPoint, inward: CGVector) -> CGFloat {
+                armSegments.map { (a, b) -> CGFloat in
+                    let d = CGVector(dx: b.x - a.x, dy: b.y - a.y); let l = max(1, d.dx * d.dx + d.dy * d.dy)
+                    let k = max(0, min(1, ((p.x - a.x) * d.dx + (p.y - a.y) * d.dy) / l))
+                    let q = CGPoint(x: a.x + d.dx * k, y: a.y + d.dy * k)
+                    let depth = (q.x - p.x) * inward.dx + (q.y - p.y) * inward.dy
+                    if depth + armHalf < 0 { return .infinity }   // wholly outside the body here
+                    return hypot(p.x - q.x, p.y - q.y) - armHalf
+                }.min() ?? .infinity
+            }
+            for (level, frontShare, backShare) in [(0.06, 0.7, 0.35), (0.18, 1.0, 0.45), (0.30, 1.0, 0.5), (0.42, 0.85, 0.5),
+                                                   (0.54, 0.6, 0.45), (0.66, 0.35, 0.4), (0.78, 0.2, 0.3)] as [(CGFloat, CGFloat, CGFloat)] {
                 let p = CGPoint(x: t.hip.x + (t.shoulder.x - t.hip.x) * level, y: t.hip.y + (t.shoulder.y - t.hip.y) * level)
                 guard mask?.contains(p) ?? true else { continue }
                 for side in sides(at: p, across: across, mask: mask, maxDistance: t.length * 0.6, typicalHalf: t.length * 0.25) {
@@ -397,9 +422,6 @@ enum Reshaper {
                     // The outline must be the body's own: a bag, a hand or an arm in front of the belly
                     // ends before it (its colour changes first), and moving it would drag the bag and
                     // tear the room behind it. Can't be told (no colours): not moved.
-                    // Compared just inside the outline with a bit further in: the same stuff (the top, the
-                    // trousers) there, else something else lies in front of the belly at the outline.
-                    // (From the middle of the body it can't be told: an arm often hangs over the side.)
                     guard let colours else { continue }
                     let r = max(1, t.length * 0.03)
                     let rim = CGPoint(x: side.edge.x + side.inward.dx * max(r * 1.5, side.half * 0.08), y: side.edge.y + side.inward.dy * max(r * 1.5, side.half * 0.08))
@@ -409,13 +431,25 @@ enum Reshaper {
                         return ColourMap.difference(a, b) < 0.16 && colours.sharpEdge(from: rim, direction: side.inward, maxDistance: side.half * 0.3 - r) == nil
                     }()
                     guard ok else { continue }
-                    let half = min(side.half, t.length * 0.45)
+                    let half = min(max(side.half, t.length * 0.2), t.length * 0.45)
+                    var inside = half * 0.6
                     var outside = half * 0.8
                     if let gap = gapBeyond(side.edge, CGVector(dx: -side.inward.dx, dy: -side.inward.dy), within: outside * 2.45, mask: mask) {
                         outside = max(half * 0.25, gap / 2.6)   // an arm hanging in front: it stays
                     }
-                    ops.append(.pull(side.edge, toward: side.inward, by: -v * half * (front ? 0.55 : 0.12) * share,
-                                     inside: half * 0.6, outside: outside, along: t.length * 0.2))
+                    // An arm lying over the body near this edge (a forearm across the belly): squeezing it
+                    // would show at once. The move then reaches well past the arm, so the arm is carried
+                    // along with the body's edge nearly in one piece instead of being bent.
+                    var limit: CGFloat = 0.5
+                    let toArm = armDistance(side.edge, inward: side.inward)
+                    if toArm < inside {
+                        inside = max(inside, max(0, toArm) + armHalf * 3 + half * 0.6)
+                        limit = 0.2
+                    }
+                    var shift = -v * half * 0.5 * (front ? frontShare : backShare)
+                    shift = max(-inside * limit, min(inside * limit, shift))
+                    ops.append(.pull(side.edge, toward: side.inward, by: shift,
+                                     inside: inside, outside: outside, along: t.length * 0.14))
                 }
             }
             return ops
@@ -570,7 +604,7 @@ enum Reshaper {
                         outside = max(half * 0.3, gap / 2.6)
                     }
                     let samples: CGFloat = upper ? 4 : 3
-                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? 0.42 : (sideView ? 0.32 : 0.22)) * gentle,
+                    ops.append(.pull(edge, toward: CGVector(dx: -outward.dx, dy: -outward.dy), by: -v * half * (side.outline ? (sideView ? 0.62 : 0.42) : (sideView ? 0.32 : 0.22)) * gentle,
                                      inside: half * 0.85, outside: outside, along: length * 0.5 / samples))
                 }
             }

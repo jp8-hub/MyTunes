@@ -153,7 +153,7 @@ enum EditFeature: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .faceSize: return ("smaller", "bigger")
         case .faceWidth, .noseWidth, .neckWidth, .shoulders, .waist: return ("thinner", "wider")
-        case .jawline: return ("softer", "sharper")
+        case .jawline: return ("slimmer", "softer")
         case .chin, .forehead, .noseLength, .faceHeight: return ("shorter", "longer")
         case .eyeSize: return ("smaller", "bigger")
         case .lips: return ("thinner", "fuller")
@@ -289,9 +289,21 @@ struct EditRecipe: Codable, Equatable {
     }
 
     subscript(feature: EditFeature) -> FeatureSetting {
-        get { features[feature.rawValue] ?? feature.defaultSetting }
-        set { features[feature.rawValue] = newValue }
+        get {
+            if feature == .jawline, features[Self.jawKey] == nil, var old = features[feature.rawValue] {
+                // Saved before the jawline slider was turned round (minus is slimmer now): the same look.
+                old.amount = -old.amount
+                return old
+            }
+            return features[feature == .jawline ? Self.jawKey : feature.rawValue] ?? feature.defaultSetting
+        }
+        set {
+            if feature == .jawline { features[feature.rawValue] = nil }
+            features[feature == .jawline ? Self.jawKey : feature.rawValue] = newValue
+        }
     }
+    /// The jawline is stored under its own key since minus became "slimmer" (old values are turned round).
+    private static let jawKey = "jawline.v2"
 
     func isGroupEnabled(_ group: EditGroup) -> Bool { groupEnabled[group.rawValue] ?? true }
 

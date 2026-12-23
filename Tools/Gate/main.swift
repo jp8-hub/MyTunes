@@ -161,7 +161,7 @@ func checkLive(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> 
     guard let (_, keyCG) = plain(base.cropped(to: frameRect)) else { return nil }
     let tracker = LiveFaceTracker(keyAnalysis: analysis, frameSize: frameSize, keyImage: keyCG)
     var r = recipe(nil, 0)
-    for (f, a) in [(EditFeature.noseWidth, -0.7), (.faceWidth, -0.5), (.jawline, -0.5), (.eyeSize, 0.4), (.smoothSkin, 0.6),
+    for (f, a) in [(EditFeature.noseWidth, -0.7), (.faceWidth, -0.5), (.jawline, 0.5), (.eyeSize, 0.4), (.smoothSkin, 0.6),
                    (.eyeColour, 0.6), (.blush, 0.5), (.lipColour, 0.5), (.exposure, 0.2)] {
         r[f] = FeatureSetting(enabled: true, amount: a, option: f.defaultSetting.option)
     }

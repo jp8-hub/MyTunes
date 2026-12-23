@@ -10,6 +10,13 @@ final class ShareViewController: UIViewController {
     private let status = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let closeButton = UIButton(type: .system)
+    private let saveButton = UIButton(type: .system)
+    private let holdHint = UILabel()
+    /// The first photo before and after, for "hold to see the original".
+    private var shownBefore: UIImage?
+    private var shownAfter: UIImage?
+    private var readyFiles: [URL] = []
+    private var folder: URL?
     private var work: Task<Void, Never>?
 
     private static let blush = UIColor(red: 0xB8 / 255, green: 0x54 / 255, blue: 0x6E / 255, alpha: 1)
@@ -49,7 +56,25 @@ final class ShareViewController: UIViewController {
         }
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, preview, spinner, status, closeButton])
+        var saveConfig = UIButton.Configuration.filled()
+        saveConfig.cornerStyle = .capsule
+        saveConfig.baseBackgroundColor = Self.blush
+        saveConfig.baseForegroundColor = .white
+        saveConfig.title = "Save to Photos"
+        saveButton.configuration = saveConfig
+        saveButton.isHidden = true
+        saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside)
+        holdHint.text = "Hold the photo to see the original"
+        holdHint.font = .preferredFont(forTextStyle: .footnote)
+        holdHint.textColor = .secondaryLabel
+        holdHint.textAlignment = .center
+        holdHint.isHidden = true
+        preview.isUserInteractionEnabled = true
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdChanged(_:)))
+        hold.minimumPressDuration = 0.05
+        preview.addGestureRecognizer(hold)
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, preview, holdHint, spinner, status, saveButton, closeButton])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -60,7 +85,8 @@ final class ShareViewController: UIViewController {
             stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
             preview.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.5),
             preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
-            closeButton.heightAnchor.constraint(equalToConstant: 54)
+            closeButton.heightAnchor.constraint(equalToConstant: 54),
+            saveButton.heightAnchor.constraint(equalToConstant: 54)
         ])
         preview.isHidden = true
         start()
@@ -68,7 +94,43 @@ final class ShareViewController: UIViewController {
 
     private func close() {
         work?.cancel()
+        if let folder { try? FileManager.default.removeItem(at: folder) }
         extensionContext?.completeRequest(returningItems: nil)
+    }
+
+    @objc private func holdChanged(_ gesture: UILongPressGestureRecognizer) {
+        guard let shownBefore, let shownAfter else { return }
+        switch gesture.state {
+        case .began: preview.image = shownBefore; holdHint.text = "Original"
+        case .ended, .cancelled, .failed: preview.image = shownAfter; holdHint.text = "Hold the photo to see the original"
+        default: break
+        }
+    }
+
+    /// Saved only when the user taps Save, after seeing the tuned photo.
+    private func save() {
+        let files = readyFiles
+        guard !files.isEmpty else { return }
+        saveButton.isEnabled = false
+        spinner.startAnimating()
+        status.text = "Saving…"
+        work = Task { @MainActor in
+            let result = await PhotoExport.saveToPhotos(files)
+            spinner.stopAnimating()
+            SharedStore.trace("share: saved \(result)")
+            if let folder { try? FileManager.default.removeItem(at: folder) }
+            if case .saved = result {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                status.text = files.count == 1 ? "Saved as a new photo: it's the newest one in your library, next to the original."
+                                               : "Saved \(files.count) new photos: they're the newest in your library."
+                saveButton.isHidden = true
+                closeButton.configuration?.title = "Done"
+            } else {
+                status.text = PhotoExport.message(for: result)
+                saveButton.isEnabled = true
+                closeButton.configuration?.title = "OK"
+            }
+        }
     }
 
     private func start() {
@@ -94,7 +156,9 @@ final class ShareViewController: UIViewController {
         work = Task { @MainActor in
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("MyTuneShare-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: folder) }
+            self.folder = folder
+            var change: [Double] = []
+            var tunedPeople = 0
             let mine = SharedStore.myFaces, notMine = SharedStore.notMyFaces
             var files: [URL] = []
             var lives: [(photo: URL, video: URL)] = []
@@ -109,20 +173,28 @@ final class ShareViewController: UIViewController {
                 }
                 SharedStore.trace("share: photo \(index + 1) read (\(original.pathExtension)), memory \(SharedStore.memoryMB) MB")
                 let out = folder.appendingPathComponent("MyTune-\(index + 1).jpg")
-                let thumb: UIImage? = await Task.detached(priority: .userInitiated) {
-                    autoreleasepool { () -> UIImage? in
+                let made: (before: UIImage, after: UIImage, change: Double, person: Bool)? = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool { () -> (UIImage, UIImage, Double, Bool)? in
                         // 2048 px: sharp on any screen and safely within the share sheet's small memory.
                         guard let result = OneStep.edit(original, recipe: recipe, mine: mine, notMine: notMine,
                                                         editMainPerson: false, maxSide: Self.workingSide, analysisSide: 1024),
-                              OneStep.writeJPEG(result.image, like: original, to: out) else { return nil }
-                        return OneStep.load(out, maxSide: 900).map { UIImage(cgImage: $0) }
+                              OneStep.writeJPEG(result.image, like: original, to: out),
+                              let after = OneStep.load(out, maxSide: 900), let before = OneStep.load(original, maxSide: 900) else { return nil }
+                        let person = result.recognized && Reshaper.plan(for: result.analysis, recipe: result.recipe).ops.count + (result.analysis.faces.isEmpty ? 0 : 1) > 0
+                        return (UIImage(cgImage: before), UIImage(cgImage: after), Self.difference(before, after), person)
                     }
                 }.value
+                let thumb = made?.after
+                if let made {
+                    change.append(made.change)
+                    if made.person { tunedPeople += 1 }
+                    if shownAfter == nil { shownBefore = made.before; shownAfter = made.after }
+                }
                 try? FileManager.default.removeItem(at: original)
                 SharedStore.trace("share: photo \(index + 1) \(thumb != nil ? "tuned" : "FAILED"), memory \(SharedStore.memoryMB) MB")
-                if let thumb {
+                if thumb != nil {
                     files.append(out)
-                    preview.image = thumb
+                    preview.image = shownAfter
                     preview.isHidden = false
                 }
             }
@@ -133,23 +205,37 @@ final class ShareViewController: UIViewController {
                 closeButton.configuration?.title = "OK"
                 return
             }
-            var result = files.isEmpty ? PhotoExport.SaveResult.saved(0) : await PhotoExport.saveToPhotos(files)
-            for live in lives {
-                guard case .saved(let n) = result else { break }
-                let one = await LiveExport.save(photo: live.photo, video: live.video)
-                result = one == .saved(1) ? .saved(n + 1) : one
-            }
-            status.text = PhotoExport.message(for: result)
-            SharedStore.trace("share: saved \(result)")
-            if case .saved = result {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                closeButton.configuration?.title = "Done"
-                try? await Task.sleep(nanoseconds: 1_400_000_000)
-                if !Task.isCancelled { extensionContext?.completeRequest(returningItems: nil) }
+            // First the tuned photo, to look at (hold for the original); saved only on "Save".
+            readyFiles = files
+            let biggest = change.max() ?? 0
+            SharedStore.trace(String(format: "share: ready %d, change %.4f, people tuned %d", files.count, biggest, tunedPeople))
+            holdHint.isHidden = false
+            if biggest < 0.004 {
+                status.text = "Your tune changes almost nothing on this photo (it already looks like your tune, or no face or body was found). You can still save it."
             } else {
-                closeButton.configuration?.title = "OK"
+                status.text = tunedPeople > 0 ? "Your tune is on: face, body and light. Hold the photo to compare."
+                                              : "Light and colour are tuned. Hold the photo to compare."
             }
+            saveButton.isHidden = false
+            closeButton.configuration?.title = "Cancel"
         }
+    }
+
+    /// How different two small pictures are, 0…1 (average colour change).
+    nonisolated private static func difference(_ a: CGImage, _ b: CGImage) -> Double {
+        let side = 128
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var data = [UInt8](repeating: 0, count: side * side * 4)
+            let ctx = CGContext(data: &data, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            ctx?.interpolationQuality = .medium
+            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return data
+        }
+        let pa = pixels(a), pb = pixels(b)
+        var total = 0
+        for i in stride(from: 0, to: pa.count, by: 4) { for c in 0..<3 { total += abs(Int(pa[i + c]) - Int(pb[i + c])) } }
+        return Double(total) / Double(side * side * 3 * 255)
     }
 
     /// The share sheet gives an extension only about 120 MB: 2048 px (sharp on any screen), or 1600 px

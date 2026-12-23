@@ -305,7 +305,9 @@ enum Warper {
                         let sx = Float(gx) + ox, sy = Float(gy) + oy
                         let o = (gy * w + gx) * 4
                         guard let mask else {
-                            sampleBilinear(src, width: w, height: h, x: sx, y: sy, into: dst, at: o)
+                            // Free moves (Reshape by hand): read at the pixel centre (+0.5, no half-pixel blend
+                            // of two pixels) with a sharper cubic read, so pushed parts stay as crisp as the photo.
+                            sampleBicubic(src, width: w, height: h, x: sx + 0.5, y: sy + 0.5, into: dst, at: o)
                             continue
                         }
                         // How much of a person lands here, and whether a person was here before. The AI
@@ -450,6 +452,33 @@ enum Warper {
             let bottom = Float(src[i01 + c]) * (1 - tx) + Float(src[i11 + c]) * tx
             out[c] = top * (1 - ty) + bottom * ty
         }
+    }
+
+    /// Catmull-Rom (cubic) read: keeps edges and fine texture sharp where bilinear softens them.
+    @inline(__always)
+    static func sampleBicubic(_ src: UnsafeBufferPointer<UInt8>, width w: Int, height h: Int,
+                              x: Float, y: Float, into dst: UnsafeMutableBufferPointer<UInt8>, at o: Int) {
+        let fx = min(max(x - 0.5, 0), Float(w - 1))
+        let fy = min(max(y - 0.5, 0), Float(h - 1))
+        let x1 = Int(fx), y1 = Int(fy)
+        let tx = fx - Float(x1), ty = fy - Float(y1)
+        func weights(_ t: Float) -> (Float, Float, Float, Float) {
+            let t2 = t * t, t3 = t2 * t
+            return (-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1, -1.5 * t3 + 2 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2)
+        }
+        let wx = weights(tx), wy = weights(ty)
+        let wxs = [wx.0, wx.1, wx.2, wx.3], wys = [wy.0, wy.1, wy.2, wy.3]
+        var acc: (Float, Float, Float, Float) = (0, 0, 0, 0)
+        for j in 0..<4 {
+            let yy = min(max(y1 - 1 + j, 0), h - 1)
+            for i in 0..<4 {
+                let xx = min(max(x1 - 1 + i, 0), w - 1)
+                let k = wxs[i] * wys[j], p = (yy * w + xx) * 4
+                acc.0 += Float(src[p]) * k; acc.1 += Float(src[p + 1]) * k; acc.2 += Float(src[p + 2]) * k; acc.3 += Float(src[p + 3]) * k
+            }
+        }
+        dst[o] = UInt8(min(255, max(0, acc.0 + 0.5))); dst[o + 1] = UInt8(min(255, max(0, acc.1 + 0.5)))
+        dst[o + 2] = UInt8(min(255, max(0, acc.2 + 0.5))); dst[o + 3] = UInt8(min(255, max(0, acc.3 + 0.5)))
     }
 
     @inline(__always)

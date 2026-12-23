@@ -97,6 +97,31 @@ final class EditSession: ObservableObject, Identifiable {
         didSet {
             if recipe.isActive(.removePeople) != oldValue.isActive(.removePeople) { scheduleErase() } else { scheduleRender() }
             recordChange()
+            logShapeChange(from: oldValue)
+        }
+    }
+
+    /// Numbers only, for reading on the Mac later: which body slider moved, to what, which way the
+    /// person faces and how far the picture really moves (in pixels of the 1600 px preview).
+    private var shapeLogTask: Task<Void, Never>?
+    private func logShapeChange(from old: EditRecipe) {
+        let changed = EditFeature.allCases.filter { $0.isShape && recipe[$0] != old[$0] }
+        guard !changed.isEmpty, let analysis else { return }
+        let recipe = self.recipe
+        shapeLogTask?.cancel()
+        shapeLogTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            for feature in changed {
+                var single = EditRecipe()
+                single[feature] = recipe[feature]
+                let plan = Reshaper.plan(for: analysis, recipe: single)
+                let shifts = plan.ops.compactMap { op -> CGFloat? in if case .push(_, let s) = op.kind { return abs(s) }; return nil }
+                let face = analysis.mainBody.map { Int(Reshaper.facing($0, mask: analysis.personBitmap)) } ?? 9
+                Diag.log(String(format: "Slider %@ %.0f: offered %@, view %d, moves %d, biggest %.0f px, average %.1f px",
+                                       feature.rawValue, recipe[feature].amount * 100, analysis.availableFeatures().contains(feature) ? "yes" : "no",
+                                       face, plan.ops.count, shifts.max() ?? 0, shifts.isEmpty ? 0 : shifts.reduce(0, +) / CGFloat(shifts.count)))
+            }
         }
     }
     /// Areas the user painted over with the erase brush.
