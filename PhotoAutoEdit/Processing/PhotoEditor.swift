@@ -553,12 +553,15 @@ enum PhotoEditor {
                     let cheeks = eyeList.map { CGPoint(x: $0.centre.x, y: $0.centre.y - fw * 0.15) }
                     let skin = skinLike(image, at: cheeks, radius: fw * 0.06).clampedToExtent()
                         .applyingGaussianBlur(sigma: Double(fw * 0.035)).cropped(to: extent)
-                    hairs = multiply(hairs, levels(skin, 2.2, -0.15)).cropped(to: extent)
+                    // Softly: a cheek in shade or under make-up must not switch the brows off entirely.
+                    hairs = multiply(hairs, levels(levels(skin, 2.2, -0.15), 0.4, 0.6)).cropped(to: extent)
                 }
                 let local = image.clampedToExtent().applyingGaussianBlur(sigma: Double(max(2, fw * 0.02))).cropped(to: extent)
                 let coloured = Self.recolourKernel?.apply(extent: extent, arguments: [image, local,
                     CIVector(x: pow(shade.rgb.red, 2.2), y: pow(shade.rgb.green, 2.2), z: pow(shade.rgb.blue, 2.2))]) ?? image
-                image = blend(coloured, over: image, mask: hairs, strength: 0.5 + 0.5 * brows)
+                // Brows already about that colour still get fuller: the hairs a little deeper too.
+                let deeper = coloured.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.6 * brows])
+                image = blend(deeper, over: image, mask: hairs, strength: 0.5 + 0.5 * brows)
             }
         }
 

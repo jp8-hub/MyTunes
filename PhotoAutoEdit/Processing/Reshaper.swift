@@ -11,6 +11,10 @@ enum Reshaper {
         plan.mask = analysis.personBitmap
         if recipe.isGroupEnabled(.face) {
             for face in analysis.faces {
+                // Only the faces of the people being edited: a stranger's face in the background stays
+                // as it is (and a slider for it would look broken, the person layer keeps the background).
+                if let mask = analysis.personBitmap, !mask.contains(face.bounds.center),
+                   !mask.isNear(face.bounds.center, within: max(6, face.bounds.width * 0.5)) { continue }
                 plan.ops += faceOps(face, recipe: recipe, mask: analysis.personBitmap)
             }
         }
@@ -118,7 +122,10 @@ enum Reshaper {
         let fw = face.bounds.width, fh = face.bounds.height
         let centreX = face.contour.isEmpty ? face.bounds.midX : face.contour.center.x
         let chin = face.contour.min(by: { $0.y < $1.y }) ?? CGPoint(x: face.bounds.midX, y: face.bounds.minY)
-        func value(_ feature: EditFeature) -> CGFloat { CGFloat(recipe.amount(feature)) }
+        // A small face (a full-body photo): the same share of it would move a pixel or less and the
+        // slider would look broken, so its moves are made a little stronger, up to what still looks real.
+        let small = min(2.2, max(1, 40 / max(1, fw)))
+        func value(_ feature: EditFeature) -> CGFloat { CGFloat(recipe.amount(feature)) * (feature == .faceSize ? 1 : small) }
 
         /// The face outline's x position at a height, on one side (-1 left, +1 right).
         func sideX(atY y: CGFloat, side: CGFloat) -> CGFloat {

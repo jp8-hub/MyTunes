@@ -286,6 +286,31 @@ struct PhotoAnalysis {
             }
         }
 
+        // 2b. A head the body pose sees but no face was found on (turned away a little, small,
+        // in shade): a tight, enlarged crop around just that head.
+        for body in bodies {
+            let j = body.joints
+            let headPoints = [j[.nose], j[.leftEye], j[.rightEye], j[.leftEar], j[.rightEar]].compactMap { $0 }
+            guard !headPoints.isEmpty else { continue }
+            let centre = CGPoint(x: headPoints.map(\.x).reduce(0, +) / CGFloat(headPoints.count),
+                                 y: headPoints.map(\.y).reduce(0, +) / CGFloat(headPoints.count))
+            var head: CGFloat = 24
+            if let n = j[.neck] { head = max(head, hypot(centre.x - n.x, centre.y - n.y) * 1.4) }
+            if let l = j[.leftShoulder], let r = j[.rightShoulder] { head = max(head, hypot(l.x - r.x, l.y - r.y) * 0.45) }
+            for (e, r) in [(j[.leftEye], j[.leftEar]), (j[.rightEye], j[.rightEar])] { if let e, let r { head = max(head, hypot(e.x - r.x, e.y - r.y) * 2.6) } }
+            guard !faces.contains(where: { $0.bounds.insetBy(dx: -$0.bounds.width * 0.3, dy: -$0.bounds.height * 0.3).contains(centre) }) else { continue }
+            let box = CGRect(x: centre.x - head * 1.2, y: centre.y - head * 1.2, width: head * 2.4, height: head * 2.4)
+            guard let (cg, cropSize, map) = Self.crop(image, box, long: 640) else { continue }
+            let request = VNDetectFaceLandmarksRequest()
+            guard Self.perform(request, on: cg) else { continue }
+            for face in (request.results ?? []).compactMap({ Self.faceInfo($0, cropSize: cropSize, map: map) })
+            where hypot(face.bounds.midX - centre.x, face.bounds.midY - centre.y) < head * 0.8
+                && !faces.contains(where: { $0.bounds.overlap(face.bounds) > 0.3 }) {
+                faces.append(face)
+                Diag.log("Found a face around the body's head at \(Int(face.bounds.width)) px wide")
+            }
+        }
+
         // 3. People with no body: run body pose on just that person, enlarged.
         for box in personBoxes where !bodies.contains(where: { body in
             body.hasTorso && body.joints.values.filter { box.contains($0) }.count * 2 >= body.joints.count
