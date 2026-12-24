@@ -720,12 +720,15 @@ final class EditSession: ObservableObject, Identifiable {
     /// The photo (with erased areas) for the live preview while a slider moves, and its analysis at that size.
     /// Since only the moved part of the photo is re-warped, this is the full sharp preview size: no blurry draft.
     private var draft: (source: CIImage, analysis: PhotoAnalysis)?
+    /// The draft's long side: the sharp size while drafts keep up with the finger; smaller when a
+    /// draft takes too long (body edits on an older iPhone), so the picture still follows the slider.
+    private var draftLongSide: CGFloat = 1600
 
     private func makeDraft() {
         guard let analysis else { draft = nil; return }
         let source = erasedSource ?? previewSource
         let longSide = max(source.extent.width, source.extent.height)
-        let factor = min(1, 1600 / max(longSide, 1))
+        let factor = min(1, draftLongSide / max(longSide, 1))
         guard factor < 0.95 else { draft = (source, analysis); return }
         let width = (source.extent.width * factor).rounded(), height = (source.extent.height * factor).rounded()
         let scaled = source.transformed(by: CGAffineTransform(scaleX: width / source.extent.width,
@@ -745,6 +748,7 @@ final class EditSession: ObservableObject, Identifiable {
         isDrafting = true
         isRendering = true
         let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
+        let started = Date()
         Task {
             let image = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
@@ -758,6 +762,12 @@ final class EditSession: ObservableObject, Identifiable {
                 self.shownIsSharp = false
             }
             self.isDrafting = false
+            // Too slow to follow the finger: smaller drafts from now on (the sharp one still follows).
+            if Date().timeIntervalSince(started) > 0.15 && self.draftLongSide > 900 {
+                self.draftLongSide = 900
+                self.draft = nil
+                Diag.log(String(format: "Live preview: draft took %.0f ms, smaller drafts now", Date().timeIntervalSince(started) * 1000))
+            }
             if self.draftPending {
                 self.draftPending = false
                 self.renderDraft()
