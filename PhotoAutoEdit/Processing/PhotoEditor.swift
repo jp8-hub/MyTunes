@@ -316,6 +316,17 @@ enum PhotoEditor {
         return image.cropped(to: extent)
     }
 
+    /// How much a pixel looks like a tooth: light and with little colour (white, ivory, light grey).
+    static let teethKernel: CIColorKernel? = CIColorKernel(source: """
+    kernel vec4 teeth(__sample c) {
+        float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+        float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+        float sat = (mx - mn) / max(mx, 0.001);
+        float w = smoothstep(0.28, 0.45, l) * (1.0 - smoothstep(0.28, 0.5, sat));
+        return vec4(w, w, w, 1.0);
+    }
+    """)
+
     // MARK: Face
 
     private static func applyFace(_ face: FaceInfo, to input: CIImage, recipe original: EditRecipe, size: CGSize) -> CIImage {
@@ -368,7 +379,13 @@ enum PhotoEditor {
 
         let teeth = recipe.amount(.whitenTeeth)
         if teeth > 0, face.innerLips.count > 2 {
-            let mask = painter.mask([.polygon(face.innerLips)], feather: faceWidth * 0.01)
+            var mask = painter.mask([.polygon(face.innerLips)], feather: faceWidth * 0.01)
+            // Only the teeth: light and nearly colourless. A tongue (pink, stuck out or in the open
+            // mouth), the gums and the dark inside of the mouth keep their own colour.
+            if let teethOnly = Self.teethKernel?.apply(extent: image.extent, arguments: [image]) {
+                mask = mask.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey:
+                    teethOnly.applyingGaussianBlur(sigma: Double(max(0.5, faceWidth * 0.004))).cropped(to: image.extent)]).cropped(to: image.extent)
+            }
             let white = image.applyingFilter("CIColorControls", parameters: [
                 kCIInputSaturationKey: 1 - 0.7 * teeth,
                 kCIInputBrightnessKey: 0.07 * teeth,
