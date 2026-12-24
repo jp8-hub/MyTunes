@@ -16,6 +16,12 @@ final class BatchBackground {
     private var task: AnyObject?
     private var observers: [NSObjectProtocol] = []
     private var total = 0
+    private var done = 0
+    /// iOS ends a background task that doesn't move forward for a while (it ended ours after about
+    /// 20 s, in the middle of one photo): the work inside each photo counts too, in small steps.
+    private var heartbeat: Timer?
+    private var within = 0
+    private static let steps: Int64 = 100
 
     func begin(total: Int) {
         self.total = total
@@ -37,15 +43,37 @@ final class BatchBackground {
     }
 
     func progress(done: Int) {
+        self.done = done
+        within = 0
+        report()
         if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
-            task.progress.completedUnitCount = Int64(done)
             task.updateTitle("Tuning your photos", subtitle: "\(done) of \(total) done")
         }
     }
 
-    func end(success: Bool) {
+    private func report() {
         if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
-            task.progress.completedUnitCount = Int64(total)
+            task.progress.completedUnitCount = Int64(done) * Self.steps + Int64(within)
+        }
+    }
+
+    private func startHeartbeat() {
+        heartbeat?.invalidate()
+        heartbeat = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Moves on within the photo being worked on, never past it.
+                if self.within < Int(Self.steps) - 5 { self.within += 1 }
+                self.report()
+            }
+        }
+    }
+
+    func end(success: Bool) {
+        heartbeat?.invalidate()
+        heartbeat = nil
+        if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
+            task.progress.completedUnitCount = Int64(total) * Self.steps
             task.setTaskCompleted(success: success)
         }
         task = nil
@@ -65,7 +93,7 @@ final class BatchBackground {
         let identifier = "\(bundle).batch.\(UUID().uuidString.prefix(8))"
         let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { [weak self] task in
             guard let task = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
-            task.progress.totalUnitCount = Int64(total)
+            task.progress.totalUnitCount = Int64(total) * Self.steps
             task.expirationHandler = {
                 // iOS needs the time back: the rest is done when the user returns.
                 Task { @MainActor in Diag.log("Batch: background time ended by iOS") }
@@ -73,6 +101,9 @@ final class BatchBackground {
             Task { @MainActor in
                 guard let self else { task.setTaskCompleted(success: false); return }
                 self.task = task
+                self.report()
+                self.startHeartbeat()
+                Diag.log("Batch: background task running")
             }
         }
         guard registered else { Diag.log("Batch: background task not registered"); return }

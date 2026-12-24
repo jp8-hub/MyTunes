@@ -749,7 +749,7 @@ final class EditSession: ObservableObject, Identifiable {
     private var draft: (source: CIImage, analysis: PhotoAnalysis)?
     /// The draft's long side: the sharp size while drafts keep up with the finger; smaller when a
     /// draft takes too long (body edits on an older iPhone), so the picture still follows the slider.
-    private var draftLongSide: CGFloat = 1600
+    private var draftLongSide: CGFloat = 1200
 
     private func makeDraft() {
         guard let analysis else { draft = nil; return }
@@ -777,14 +777,17 @@ final class EditSession: ObservableObject, Identifiable {
         let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes + livePushes
         // While the finger moves: the push as it is, without the slower clean-background check
         // (that runs on release, for the picture that is kept).
-        let ease: PersonLayer.Ease? = livePushes.isEmpty ? nil : .full
+        // Drafts follow the finger, so they never run the clean-background check (several passes
+        // over the body, far too slow on the phone to keep up: the photo only changed on release).
+        // They use what the last sharp picture found; the sharp picture checks again.
+        let ease: PersonLayer.Ease? = livePushes.isEmpty ? (sharpEase?.ease ?? .full) : .full
         let started = Date()
         Task {
             let image = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    PhotoEditor.makeUIImage(PersonLayer.withEase(ease) {
+                    PhotoEditor.makeUIImage(PersonLayer.quickly { PersonLayer.withEase(ease) {
                         PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate)
-                    })
+                    } })
                 }
             }.value
             // Never cover a sharp picture of the same or a newer state with a draft.
@@ -794,9 +797,10 @@ final class EditSession: ObservableObject, Identifiable {
                 self.shownIsSharp = false
             }
             self.isDrafting = false
+            Diag.log(String(format: "draft %.0f ms at %.0f px", Date().timeIntervalSince(started) * 1000, self.draftLongSide))
             // Too slow to follow the finger: smaller drafts from now on (the sharp one still follows).
-            if Date().timeIntervalSince(started) > 0.15 && self.draftLongSide > 900 {
-                self.draftLongSide = 900
+            if Date().timeIntervalSince(started) > 0.12 && self.draftLongSide > 720 {
+                self.draftLongSide = self.draftLongSide > 900 ? 900 : 720
                 self.draft = nil
                 Diag.log(String(format: "Live preview: draft took %.0f ms, smaller drafts now", Date().timeIntervalSince(started) * 1000))
             }

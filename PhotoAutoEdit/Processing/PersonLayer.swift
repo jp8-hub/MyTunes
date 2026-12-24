@@ -451,6 +451,19 @@ enum PersonLayer {
     }
 
     /// Runs `body` with the preview's slimming decision.
+    /// Drafts while a slider or finger moves (this thread): quick, simpler edges.
+    static var isQuick: Bool {
+        get { Thread.current.threadDictionary["MyTune.quick"] as? Bool ?? false }
+        set { Thread.current.threadDictionary["MyTune.quick"] = newValue }
+    }
+
+    static func quickly<T>(_ body: () -> T) -> T {
+        let old = isQuick
+        isQuick = true
+        defer { isQuick = old }
+        return body()
+    }
+
     static func withEase<T>(_ ease: Ease?, _ body: () -> T) -> T {
         let old = forcedEase
         forcedEase = ease
@@ -579,6 +592,19 @@ enum PersonLayer {
         // The person can only end up near where they were (a fuller arm grows a little): stray
         // outline noise dragged along by a move (at the photo's edge, say) never counts as person.
         let side0 = max(extent.width, extent.height)
+        if isQuick {
+            // A draft while a finger moves: the moved person over the plain fill, none of the
+            // careful edge work (that comes with the sharp picture on release).
+            let movedMask = firm(Warper.applyUnchecked(free, to: solid))
+            let gone = movedMask.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: mask])
+                .applyingFilter("CIColorClamp")
+                .applyingGaussianBlur(sigma: Double(max(1, side0 * 0.003))).cropped(to: extent)
+            let background = plate.cropped(to: extent)
+                .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: gone]).cropped(to: extent)
+            lastSeam = 0
+            return movedPerson.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
+                                                                              kCIInputMaskImageKey: movedMask]).cropped(to: extent)
+        }
         let nearby = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side0 * 0.03)]).cropped(to: extent)
         let movedMask = firm(Warper.applyUnchecked(free, to: solid))
             .applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: nearby]).cropped(to: extent)
