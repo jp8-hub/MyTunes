@@ -491,6 +491,9 @@ enum PersonLayer {
 
     /// Above this the filled strip beside a slimmer outline can be seen (a seam, a band, a blob).
     static let seamLimit = 4.0
+    /// For one side on its own, gently slimmed (the last try before no slimming at all): a little
+    /// more room, since the strip there is narrow (checked by eye on the hard photos: still clean).
+    static let sideSeamLimit = 5.0
 
     /// `applyOnce`, with the quality check: where the strip a slimmer body uncovers can't be filled
     /// invisibly on this photo, the slimming is made gentler until it can. When that would leave
@@ -524,11 +527,11 @@ enum PersonLayer {
         var sides = Ease(left: 0, right: 0)
         for left in [true, false] {
             guard plan.ops.contains(where: { isPush($0) && ($0.center.x < split) == left }) else { continue }
-            for step in [1.0, 0.6, 0.36, 0.22] {
+            for step in [1.0, 0.6, 0.36, 0.22, 0.14] {
                 let tryEase = left ? Ease(left: step, right: 0) : Ease(left: 0, right: step)
                 _ = applyOnce(gentler(plan, tryEase), to: image, plate: plate, mask: bitmap, others: others)
                 if ProcessInfo.processInfo.environment["SEAMDBG"] != nil { print(String(format: "SIDE %@ %.0f %% seam %.1f", left ? "left" : "right", step * 100, lastSeam)) }
-                if lastSeam <= seamLimit {
+                if lastSeam <= sideSeamLimit {
                     if left { sides.left = step } else { sides.right = step }
                     break
                 }
@@ -541,7 +544,7 @@ enum PersonLayer {
         if sides.left > 0 && sides.left < sides.right { tries.append(Ease(left: sides.left, right: 0)) }
         for e in tries {
             let img = applyOnce(gentler(plan, e), to: image, plate: plate, mask: bitmap, others: others)
-            if lastSeam <= seamLimit {
+            if lastSeam <= sideSeamLimit {
                 lastSides = e
                 Diag.log(String(format: "slimming per side: left %.0f %%, right %.0f %%", e.left * 100, e.right * 100))
                 if ProcessInfo.processInfo.environment["SEAMDBG"] != nil { print(String(format: "SIDES left %.0f %% right %.0f %%, seam %.1f", e.left * 100, e.right * 100, lastSeam)) }
