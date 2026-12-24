@@ -540,8 +540,20 @@ final class EditSession: ObservableObject, Identifiable {
 
     /// One finger drag of the reshape tool, as several small pushes along its path (so things follow
     /// the finger smoothly); undo takes the whole drag back.
+    /// The drag in progress, shown live (quick drafts) and not yet part of the edits.
+    private var livePushes: [LiquifyPush] = []
+
+    /// Shows a reshape drag while the finger is still on the photo.
+    func previewPushes(_ list: [LiquifyPush]) {
+        guard list != livePushes else { return }
+        livePushes = list
+        generation += 1
+        renderDraft()
+    }
+
     func addPushes(_ list: [LiquifyPush]) {
-        guard !list.isEmpty else { return }
+        livePushes = []
+        guard !list.isEmpty else { scheduleRender(); return }
         workLabel = "Shaping…"
         let drag = (pushes.compactMap(\.drag).max() ?? 0) + 1
         pushes.append(contentsOf: list.map { var p = $0; p.drag = drag; return p })
@@ -747,12 +759,17 @@ final class EditSession: ObservableObject, Identifiable {
         if isDrafting { draftPending = true; return }
         isDrafting = true
         isRendering = true
-        let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
+        let recipe = recipe, wanted = generation, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes + livePushes
+        // While the finger moves: the push as it is, without the slower clean-background check
+        // (that runs on release, for the picture that is kept).
+        let ease: PersonLayer.Ease? = livePushes.isEmpty ? nil : .full
         let started = Date()
         Task {
             let image = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    PhotoEditor.makeUIImage(PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate))
+                    PhotoEditor.makeUIImage(PersonLayer.withEase(ease) {
+                        PhotoEditor.render(draft.source, analysis: draft.analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate)
+                    })
                 }
             }.value
             // Never cover a sharp picture of the same or a newer state with a draft.

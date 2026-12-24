@@ -395,7 +395,7 @@ struct EditorView: View {
 
                 if let tool = brushTool, !isCropping {
                     Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
-                         : tool == .liquify ? "Drag to push and reshape · two fingers zoom"
+                         : tool == .liquify ? "Push your body into shape · two fingers zoom"
                          : "Paint where the skin should be smoother · two fingers zoom")
                         .font(.footnote.bold())
                         .padding(8)
@@ -503,8 +503,14 @@ struct EditorView: View {
             let sx = min(max((p.x - fitted.minX) / fitted.width, 0), 1)
             let sy = min(max((p.y - fitted.minY) / fitted.height, 0), 1)
             currentStroke.append(CGPoint(x: crop.rect.minX + sx * crop.rect.width, y: 1 - (crop.rect.minY + sy * crop.rect.height)))
+            if tool == .liquify, currentStroke.count > 1 {
+                // The body follows the finger while it moves (a quick preview; the checked one on release).
+                session.previewPushes(LiquifyPush.along(currentStroke, radius: liquifyRadius(fitted: fitted, crop: crop, full: full),
+                                                  anywhere: !session.hasPerson))
+            }
         case .cancelled:
             currentStroke = []
+            if tool == .liquify { session.previewPushes([]) }
         case .ended:
             guard !currentStroke.isEmpty else { return }
             // Brush width relative to the whole photo's longer side; zooming in paints finer.
@@ -518,30 +524,25 @@ struct EditorView: View {
             case .erase: pendingErase.append(stroke)
             case .smooth: session.addSmoothStroke(stroke)
             case .liquify:
-                let radius = max(0.01, width * 0.8)
+                _ = width
                 if currentStroke.count > 1 {
-                    // The picture follows the finger: small pushes along the path. The pushes overlap
-                    // (each reaches a brush around it), so each moves only a share of its step: together
-                    // they move about as far as the finger did, gently, and never fold or tear.
-                    var list: [LiquifyPush] = []
-                    var start = currentStroke[0]
-                    func push(_ a: CGPoint, _ b: CGPoint) -> LiquifyPush {
-                        LiquifyPush(from: a, to: CGPoint(x: a.x + (b.x - a.x) * 0.3, y: a.y + (b.y - a.y) * 0.3),
-                                    radius: radius, anywhere: true)
-                    }
-                    for point in currentStroke.dropFirst() where hypot(point.x - start.x, point.y - start.y) >= radius * 0.33 {
-                        list.append(push(start, point))
-                        start = point
-                    }
-                    if let last = currentStroke.last, hypot(last.x - start.x, last.y - start.y) > radius * 0.05 {
-                        list.append(push(start, last))
-                    }
-                    session.addPushes(list)
+                    session.addPushes(LiquifyPush.along(currentStroke, radius: liquifyRadius(fitted: fitted, crop: crop, full: full),
+                                                  anywhere: !session.hasPerson))
                     Haptics.tick()
+                } else {
+                    session.previewPushes([])
                 }
             }
             currentStroke = []
         }
+    }
+
+    /// The reshape brush's reach, as a share of the photo's longer side (zooming in shapes finer).
+    private func liquifyRadius(fitted: CGRect, crop: CropSettings, full: CGSize) -> CGFloat {
+        let shownLong = max(fitted.width, fitted.height, 1)
+        let cropLong = max(crop.rect.width * full.width, crop.rect.height * full.height)
+        let fullLong = max(full.width, full.height, 1)
+        return max(0.01, brushPoints / zoom / shownLong * cropLong / fullLong * 0.8)
     }
 
     /// What the brush has painted so far, drawn on the photo (it zooms with the photo).
@@ -1017,10 +1018,11 @@ struct EditorView: View {
                 brushTool = on ? .liquify : nil
                 eraserOn = false
             })) {
-                toolLabel("Reshape", "hand.draw")
+                toolLabel("Shape your body", "hand.draw")
             }
             if brushTool == .liquify {
-                Text("Drag to push anything into shape. Only what's under your finger moves, and it stays sharp.")
+                Text(session.hasPerson ? "Put your finger on your body and push: it follows live. Only you move, the background stays as it is."
+                                       : "Drag to push into shape. Only what's under your finger moves, and it stays sharp.")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
                 Picker("Size", selection: Binding(get: { brushSize < 0.25 ? 0 : brushSize < 0.6 ? 1 : 2 },

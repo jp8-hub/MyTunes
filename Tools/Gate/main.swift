@@ -556,6 +556,62 @@ func checkLiquify(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) 
 }
 
 
+/// "Shape your body": a finger drag pushing the waist, upper arm, hip and thigh inward, as the
+/// editor makes it from the finger's path. The part must move, nothing in the background away from
+/// the person may change, and the strip beside the moved edge must stay clean (else it is eased).
+/// The live preview while the finger moves (no check) must look like the kept result.
+func checkBodyPush(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    guard let mask = analysis.personBitmap, let body = analysis.mainBody else { return nil }
+    let size = analysis.size, long = max(size.width, size.height)
+    let j = body.joints
+    func mid(_ a: CGPoint?, _ b: CGPoint?, _ t: CGFloat) -> CGPoint? {
+        guard let a, let b else { return nil }
+        return CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+    }
+    let centreX = [j[.leftHip], j[.rightHip], j[.leftShoulder], j[.rightShoulder]].compactMap { $0?.x }.reduce(0, +)
+        / CGFloat(max(1, [j[.leftHip], j[.rightHip], j[.leftShoulder], j[.rightShoulder]].compactMap { $0 }.count))
+    var targets: [(String, CGPoint)] = []
+    for (side, hip, shoulder, elbow, knee) in [("L", j[.leftHip], j[.leftShoulder], j[.leftElbow], j[.leftKnee]),
+                                               ("R", j[.rightHip], j[.rightShoulder], j[.rightElbow], j[.rightKnee])] {
+        if let p = mid(hip, shoulder, 0.35) { targets.append(("waist" + side, p)) }
+        if let p = mid(shoulder, elbow, 0.5) { targets.append(("arm" + side, p)) }
+        if let p = hip { targets.append(("hip" + side, p)) }
+        if let p = mid(hip, knee, 0.5) { targets.append(("thigh" + side, p)) }
+    }
+    guard !targets.isEmpty else { return nil }
+    let plate = PersonLayer.cleanPlate(source, analysis: analysis)
+    let base = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), cleanPlate: plate)
+    let sx = source.extent.width / size.width, sy = source.extent.height / size.height
+    var parts: [String] = []
+    for (label, point) in targets where mask.contains(point) {
+        // Out to the outline, away from the body's middle.
+        let out: CGFloat = point.x < centreX ? -1 : 1
+        var edge = point
+        while mask.contains(CGPoint(x: edge.x + out * 2, y: edge.y)), edge.x > 2, edge.x < size.width - 3 { edge.x += out * 2 }
+        guard edge.x > long * 0.02, edge.x < size.width - long * 0.02 else { continue }   // at the photo's edge
+        let start = CGPoint(x: edge.x - out * long * 0.012, y: edge.y)
+        let stroke = (0...6).map { k in CGPoint(x: (start.x - out * long * 0.03 * CGFloat(k) / 6) / size.width, y: start.y / size.height) }
+        let pushes = LiquifyPush.along(stroke, radius: 0.05, anywhere: false)
+        PersonLayer.lastMovedMask = nil; PersonLayer.lastTextureWarp = nil; PersonLayer.lastSides = .full
+        let kept = PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), pushes: pushes, cleanPlate: plate)
+        let ease = PersonLayer.lastEase, seam = PersonLayer.lastSeam, moved = PersonLayer.lastMovedMask
+        let live = PersonLayer.withEase(.full) { PhotoEditor.render(source, analysis: analysis, recipe: recipe(nil, 0), pushes: pushes, cleanPlate: plate) }
+        let r = long * 0.06
+        let local = CGRect(x: (edge.x - r) * sx, y: (edge.y - r) * sy, width: 2 * r * sx, height: 2 * r * sy)
+        let change = meanDiff(base, kept, local)
+        let liveGap = meanDiff(live, kept, local)
+        let touched = untouchedBackground(base, kept, mask: mask, moved: moved)
+        checks += 3
+        if ease < 0.01 || change < 0.5 {
+            failures.append(String(format: "%@ body push %@: changes nothing (%.2f, kept %.0f %%)", name, label, change, ease * 100))
+        }
+        if touched > 0 { failures.append("\(name) body push \(label): \(touched) background pixels away from the person changed") }
+        if ease > 0.99 && liveGap > 1.0 { failures.append(String(format: "%@ body push %@: live preview differs from the result (%.2f)", name, label, liveGap)) }
+        parts.append(String(format: "%@ %.1f/%.0f%%/s%.1f", label, change, ease * 100, seam))
+    }
+    return "body push " + parts.joined(separator: " ")
+}
+
 /// Arms, upper arms and waist at -100, measured on the result (this is what the earlier checks missed:
 /// they only made sure the background far away stayed and that "something" changed):
 /// the part must really get narrower, the outfit away from the arm must not change, the background
@@ -770,6 +826,7 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
     extras.append(checkTones(name, source, analysis))
     if let liq = checkLiquify(name, source, analysis) { extras.append(liq) }
+    if let bodyPush = checkBodyPush(name, source, analysis) { extras.append(bodyPush) }
     if let batchLine = checkBatch(name, source, analysis) { extras.append(batchLine) }
     // A hard shadow across the photo (as on a sunny day): every face and body tool must still work.
     if name == "selftest-portrait.jpg" || name == "selftest-sit-bench.jpg" {

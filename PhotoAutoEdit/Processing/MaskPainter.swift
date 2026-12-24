@@ -154,13 +154,35 @@ struct LiquifyPush: Equatable, Codable {
 
     var movesAnything: Bool { anywhere == true }
 
+    /// The body follows the finger: small pushes along the path. The pushes overlap (each reaches a
+    /// brush around it), so each moves only a share of its step: together they move about as far as
+    /// the finger did, gently, and never fold or tear.
+    static func along(_ stroke: [CGPoint], radius: CGFloat, anywhere: Bool) -> [LiquifyPush] {
+        guard stroke.count > 1 else { return [] }
+        var list: [LiquifyPush] = []
+        var start = stroke[0]
+        func push(_ a: CGPoint, _ b: CGPoint) -> LiquifyPush {
+            LiquifyPush(from: a, to: CGPoint(x: a.x + (b.x - a.x) * 0.3, y: a.y + (b.y - a.y) * 0.3),
+                        radius: radius, anywhere: anywhere ? true : nil)
+        }
+        for point in stroke.dropFirst() where hypot(point.x - start.x, point.y - start.y) >= radius * 0.33 {
+            list.append(push(start, point))
+            start = point
+        }
+        if let last = stroke.last, hypot(last.x - start.x, last.y - start.y) > radius * 0.05 {
+            list.append(push(start, last))
+        }
+        return list
+    }
+
     /// The move as a warp, in photo pixels. Only on the person (a push that starts on the
     /// background does nothing), and never further than about half the brush, so it can't tear.
     func op(size: CGSize, mask: MaskBitmap?) -> WarpOp? {
         let start = CGPoint(x: from.x * size.width, y: from.y * size.height)
         let end = CGPoint(x: to.x * size.width, y: to.y * size.height)
-        if !movesAnything { guard let mask, mask.contains(start) else { return nil } }
         let r = max(4, radius * max(size.width, size.height))
+        // On the body or just beside its edge (a finger is never exact): the person layer moves only the person.
+        if !movesAnything { guard let mask, mask.contains(start) || mask.isNear(start, within: r * 0.6) else { return nil } }
         let d = CGVector(dx: end.x - start.x, dy: end.y - start.y)
         let length = hypot(d.dx, d.dy)
         guard length > 0.5 else { return nil }
