@@ -94,7 +94,7 @@ enum SelfTest {
             await testSession(name, image: image)
             if name.hasSuffix("heic") { await testUserFlow(name, image: image, recipe: mine) }
         }
-        if !only { testLearning(); await testBatch() }
+        if !only { testLearning(); await testBatch(); await testApplyToAll() }
         await testAutosave()
         await testRecognition()
         await testExportAndExtension()
@@ -772,6 +772,37 @@ enum SelfTest {
 
     // MARK: Through the editor, like the user
 
+    /// Several photos fine-tuned, then one change applied to all of them, five times: one photo at
+    /// a time, nothing rendering for photos not on screen. Memory and time on the phone.
+    private static func testApplyToAll() async {
+        let names = ["selftest-group.jpg", "selftest-portrait.jpg", "selftest-beach.jpg", "selftest-side.jpg", "selftest-sit-bench.jpg", "selftest-side-iphone.heic"]
+        var sessions: [EditSession] = []
+        for name in names {
+            guard let url = Bundle.main.url(forResource: name, withExtension: nil), let data = try? Data(contentsOf: url),
+                  let image = UIImage(data: data) else { continue }
+            let s = EditSession(image: image.resized(maxSide: 4096), recipe: recipe(nil, 0))
+            _ = await wait(timeout: 60) { !s.isAnalyzing && !s.isRendering && !s.isErasing }
+            s.isQuiet = true
+            sessions.append(s)
+        }
+        var peak = footprintMB()
+        let t = Date()
+        var rendered = 0
+        for round in 0..<5 {
+            for s in sessions {
+                var r = s.recipe
+                r[.waist] = FeatureSetting(enabled: true, amount: round % 2 == 0 ? -0.8 : -0.4)
+                r[.smoothSkin] = FeatureSetting(enabled: true, amount: 0.5)
+                s.recipe = r
+                if await s.renderQuietly() != nil { rendered += 1 }
+                peak = max(peak, footprintMB())
+            }
+        }
+        let each = -t.timeIntervalSinceNow / Double(max(1, rendered))
+        record("apply to all: \(sessions.count) photos x 5", rendered == sessions.count * 5 && peak < 2200,
+               String(format: "%d of %d rendered, %.1f s per photo, peak memory %.0f MB", rendered, sessions.count * 5, each, peak))
+    }
+
     private static func testSession(_ name: String, image: UIImage) async {
         let session = EditSession(image: image.resized(maxSide: 4096), recipe: recipe(nil, 0))
         guard await wait(timeout: 30, { !session.isAnalyzing && !session.isRendering && !session.isErasing }) else {
@@ -792,6 +823,23 @@ enum SelfTest {
             let d = after.map { diff(before, $0) }
             record("\(name) editor \(feature.rawValue)", (d?.changed ?? 0) > 20,
                    "preview changed \(d?.changed ?? -1) px (max diff \(d?.maxDiff ?? -1))")
+            session.recipe[feature] = FeatureSetting(enabled: true, amount: 0)
+            _ = await wait(timeout: 20) { !session.isRendering }
+        }
+        // A slider dragged like a finger (a step every 1/30 s): how fast the live picture follows.
+        for feature in [EditFeature.waist, .arms, .faceWidth] where session.available.contains(feature) {
+            let startCount = session.draftTimes.count
+            let t0 = Date()
+            for step in 1...30 {
+                session.recipe[feature] = FeatureSetting(enabled: true, amount: -Double(step) / 30)
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+            let shown = session.draftTimes.count - startCount
+            let fps = Double(shown) / max(0.001, -t0.timeIntervalSinceNow)
+            let times = Array(session.draftTimes.suffix(max(1, shown))).sorted()
+            let median = times.isEmpty ? -1 : times[times.count / 2]
+            record("\(name) live drag \(feature.rawValue)", fps >= 8 && median < 130,
+                   String(format: "%d pictures while dragging (%.1f per s), median %.0f ms", shown, fps, median))
             session.recipe[feature] = FeatureSetting(enabled: true, amount: 0)
             _ = await wait(timeout: 20) { !session.isRendering }
         }

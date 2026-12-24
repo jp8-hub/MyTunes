@@ -750,6 +750,8 @@ final class EditSession: ObservableObject, Identifiable {
     /// The draft's long side: the sharp size while drafts keep up with the finger; smaller when a
     /// draft takes too long (body edits on an older iPhone), so the picture still follows the slider.
     private var draftLongSide: CGFloat = 1200
+    /// How long the last drafts took (ms), for the self-test on the phone.
+    private(set) var draftTimes: [Double] = []
 
     private func makeDraft() {
         guard let analysis else { draft = nil; return }
@@ -797,6 +799,8 @@ final class EditSession: ObservableObject, Identifiable {
                 self.shownIsSharp = false
             }
             self.isDrafting = false
+            self.draftTimes.append(Date().timeIntervalSince(started) * 1000)
+            if self.draftTimes.count > 40 { self.draftTimes.removeFirst() }
             Diag.log(String(format: "draft %.0f ms at %.0f px", Date().timeIntervalSince(started) * 1000, self.draftLongSide))
             // Too slow to follow the finger: smaller drafts from now on (the sharp one still follows).
             if Date().timeIntervalSince(started) > 0.12 && self.draftLongSide > 720 {
