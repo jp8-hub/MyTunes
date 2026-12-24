@@ -481,7 +481,9 @@ func checkTones(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) ->
 /// editor offers really change there too, and the background away from the person stays exactly.
 func checkBatch(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
     let available = analysis.availableFeatures()
-    guard available.contains(.waist) || available.contains(.arms), let mask = analysis.personBitmap else { return nil }
+    guard available.contains(.waist) || available.contains(.arms), let all = analysis.personBitmap else { return nil }
+    // The change is measured on the edited (main) person only: on a group photo the others stay.
+    let mask = analysis.mainIndex.map { analysis.people[$0].mask } ?? all
     // As a camera photo: bigger than the 1600 px the photo is looked at.
     let k = 2400 / max(source.extent.width, source.extent.height)
     let big = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
@@ -498,7 +500,7 @@ func checkBatch(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) ->
     let sx = bigImage.extent.width / CGFloat(mask.width), sy = bigImage.extent.height / CGFloat(mask.height)
     let body = CGRect(x: box.minX * sx, y: box.minY * sy, width: box.width * sx, height: box.height * sy)
     let change = meanDiff(base, edited, body)
-    let touched = untouchedBackground(base, edited, mask: mask, moved: moved)
+    let touched = untouchedBackground(base, edited, mask: all, moved: moved)
     checks += 2
     if change < 0.15 { failures.append(String(format: "%@ batch: waist/arms change nothing at full size (%.2f)", name, change)) }
     if touched > 0 { failures.append("\(name) batch: \(touched) background pixels away from the person changed") }
