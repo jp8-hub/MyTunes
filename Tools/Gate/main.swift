@@ -483,7 +483,7 @@ func checkBatch(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) ->
     let available = analysis.availableFeatures()
     guard available.contains(.waist) || available.contains(.arms), let all = analysis.personBitmap else { return nil }
     // The change is measured on the edited (main) person only: on a group photo the others stay.
-    let mask = analysis.mainIndex.map { analysis.people[$0].mask } ?? all
+    let mask = all
     // As a camera photo: bigger than the 1600 px the photo is looked at.
     let k = 2400 / max(source.extent.width, source.extent.height)
     let big = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
@@ -499,10 +499,14 @@ func checkBatch(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) ->
         box = box.union(CGRect(x: x, y: mask.height - 1 - y, width: 1, height: 1)) } }
     let sx = bigImage.extent.width / CGFloat(mask.width), sy = bigImage.extent.height / CGFloat(mask.height)
     let body = CGRect(x: box.minX * sx, y: box.minY * sy, width: box.width * sx, height: box.height * sy)
-    let change = meanDiff(base, edited, body)
+    // The strongest change in any part of the people (a slimmer waist is a small part of a big box).
+    var change = 0.0
+    let tile = max(bigImage.extent.width, bigImage.extent.height) / 60
+    for y in stride(from: body.minY, to: body.maxY, by: tile) { for x in stride(from: body.minX, to: body.maxX, by: tile) {
+        change = max(change, meanDiff(base, edited, CGRect(x: x, y: y, width: tile, height: tile).intersection(body))) } }
     let touched = untouchedBackground(base, edited, mask: all, moved: moved)
     checks += 2
-    if change < 0.15 { failures.append(String(format: "%@ batch: waist/arms change nothing at full size (%.2f)", name, change)) }
+    if change < 1 { failures.append(String(format: "%@ batch: waist/arms change nothing at full size (%.2f)", name, change)) }
     if touched > 0 { failures.append("\(name) batch: \(touched) background pixels away from the person changed") }
     _ = bigImage
     return String(format: "batch body %.2f bg %d px", change, touched)

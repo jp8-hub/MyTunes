@@ -422,31 +422,57 @@ enum PersonLayer {
     }
 
     /// The person moved by `plan`, laid over the untouched background; uncovered parts from `plate`.
-    /// How much of the slimming the quality check kept in the last `apply` on this thread (1: all).
-    static var lastEase: Double {
-        get { Thread.current.threadDictionary["MyTune.lastEase"] as? Double ?? 1 }
+    /// How much of the slimming the quality check kept, on each side of the person (1: all).
+    struct Ease: Equatable {
+        var left: Double
+        var right: Double
+        static let full = Ease(left: 1, right: 1)
+        var amount: Double { max(left, right) }
+    }
+
+    /// The quality check's decision in the last `apply` on this thread.
+    static var lastSides: Ease {
+        get { Thread.current.threadDictionary["MyTune.lastEase"] as? Ease ?? .full }
         set { Thread.current.threadDictionary["MyTune.lastEase"] = newValue }
     }
 
-    /// Set while rendering the full-size photo: how much of the slimming the preview's quality check
-    /// kept. The same decision is used again (so the photo looks exactly like the preview), and the
-    /// check isn't repeated on the big photo (it took most of the time there).
-    static var forcedEase: Double? {
-        get { Thread.current.threadDictionary["MyTune.forcedEase"] as? Double }
+    /// How much of the slimming was kept in the last `apply` (the larger side; 1: all).
+    static var lastEase: Double {
+        get { lastSides.amount }
+        set { lastSides = Ease(left: newValue, right: newValue) }
+    }
+
+    /// Set while rendering the full-size photo: the preview's quality-check decision. The same
+    /// decision is used again (so the photo looks exactly like the preview), and the check isn't
+    /// repeated on the big photo (it took most of the time there).
+    static var forcedEase: Ease? {
+        get { Thread.current.threadDictionary["MyTune.forcedEase"] as? Ease }
         set { Thread.current.threadDictionary["MyTune.forcedEase"] = newValue }
     }
 
     /// Runs `body` with the preview's slimming decision.
-    static func withEase<T>(_ ease: Double?, _ body: () -> T) -> T {
+    static func withEase<T>(_ ease: Ease?, _ body: () -> T) -> T {
         let old = forcedEase
         forcedEase = ease
         defer { forcedEase = old }
         return body()
     }
 
-    private static func gentler(_ plan: WarpPlan, _ k: CGFloat) -> WarpPlan {
+    private static func isPush(_ op: WarpOp) -> Bool { if case .push = op.kind { return true } else { return false } }
+
+    /// Where the left and right side of the person meet: the middle of all moves.
+    private static func splitX(_ plan: WarpPlan) -> CGFloat {
+        guard !plan.ops.isEmpty else { return 0 }
+        return plan.ops.reduce(0) { $0 + $1.center.x } / CGFloat(plan.ops.count)
+    }
+
+    /// The plan with each side's moves scaled (0 drops them).
+    private static func gentler(_ plan: WarpPlan, _ ease: Ease) -> WarpPlan {
+        let split = splitX(plan)
         var gentler = plan
-        gentler.ops = k == 0 ? [] : plan.ops.map { op in
+        gentler.ops = plan.ops.compactMap { op in
+            let k = CGFloat(op.center.x < split ? ease.left : ease.right)
+            guard k > 0 else { return nil }
             var o = op
             switch op.kind {
             case .push(let d, let shift): o.kind = .push(direction: d, shift: shift * k)
@@ -457,45 +483,74 @@ enum PersonLayer {
         return gentler
     }
 
+    private static func unmoved(_ image: CIImage, _ bitmap: MaskBitmap) -> CIImage {
+        lastSeam = 0
+        lastMovedMask = bitmap.ciImage.transformed(by: CGAffineTransform(translationX: image.extent.minX, y: image.extent.minY)).cropped(to: image.extent)
+        return image
+    }
+
     /// Above this the filled strip beside a slimmer outline can be seen (a seam, a band, a blob).
     static let seamLimit = 4.0
 
     /// `applyOnce`, with the quality check: where the strip a slimmer body uncovers can't be filled
-    /// invisibly on this photo, the slimming is made gentler (down to a third) until it can.
+    /// invisibly on this photo, the slimming is made gentler until it can. When that would leave
+    /// next to nothing, each side of the body is tried on its own: a side against a busy background
+    /// or the photo's edge no longer stops the other side from getting slimmer.
     /// Nothing in the background may look broken, at full size or on a phone.
     static func apply(_ plan: WarpPlan, to image: CIImage, plate: CIImage, mask bitmap: MaskBitmap, others: CIImage? = nil) -> CIImage {
+        let pushes = plan.ops.contains(where: isPush)
         if let ease = forcedEase {
-            lastEase = ease
-            let k = CGFloat(ease)
-            let pushes = plan.ops.contains(where: { if case .push = $0.kind { return true } else { return false } })
-            let used = k >= 0.999 || !pushes ? plan : gentler(plan, k)
-            if used.isEmpty {
-                lastSeam = 0
-                lastMovedMask = bitmap.ciImage.transformed(by: CGAffineTransform(translationX: image.extent.minX, y: image.extent.minY)).cropped(to: image.extent)
-                return image
-            }
+            lastSides = ease
+            let used = ease == .full || !pushes ? plan : gentler(plan, ease)
+            if used.isEmpty { return unmoved(image, bitmap) }
             return applyOnce(used, to: image, plate: plate, mask: bitmap, others: others)
         }
         var result = applyOnce(plan, to: image, plate: plate, mask: bitmap, others: others)
         var seen = lastSeam
-        var k: CGFloat = 1
-        lastEase = 1
-        while ProcessInfo.processInfo.environment["NOEASE"] == nil && seen > seamLimit && k > 0 && plan.ops.contains(where: { if case .push = $0.kind { return true } else { return false } }) {
-            k = k > 0.25 ? k * 0.6 : 0   // 60 %, 36 %, 22 %, then no slimming at all on this photo
-            lastEase = Double(k)
-            let gentler = gentler(plan, k)
-            if gentler.isEmpty {
-                // No slimming at all on this photo: the person stays exactly where they were.
-                lastSeam = 0
-                lastMovedMask = bitmap.ciImage.transformed(by: CGAffineTransform(translationX: image.extent.minX, y: image.extent.minY)).cropped(to: image.extent)
-                return image
-            }
-            let again = applyOnce(gentler, to: image, plate: plate, mask: bitmap, others: others)
+        var k: Double = 1
+        lastSides = .full
+        let checking = ProcessInfo.processInfo.environment["NOEASE"] == nil && pushes
+        while checking && seen > seamLimit && k > 0.3 {
+            k *= 0.6   // 60 %, 36 %, 22 %
+            let again = applyOnce(gentler(plan, Ease(left: k, right: k)), to: image, plate: plate, mask: bitmap, others: others)
             Diag.log(String(format: "seam %.1f: slimming eased to %.0f %%, now %.1f", seen, k * 100, lastSeam))
             if ProcessInfo.processInfo.environment["SEAMDBG"] != nil { print(String(format: "EASE seam %.1f -> %.0f %%, now %.1f", seen, k * 100, lastSeam)) }
             result = again; seen = lastSeam
+            lastSides = Ease(left: k, right: k)
         }
-        return result
+        guard checking && seen > seamLimit else { return result }
+        // Each side on its own, as strong as it stays clean.
+        let split = splitX(plan)
+        var sides = Ease(left: 0, right: 0)
+        for left in [true, false] {
+            guard plan.ops.contains(where: { isPush($0) && ($0.center.x < split) == left }) else { continue }
+            for step in [1.0, 0.6, 0.36, 0.22] {
+                let tryEase = left ? Ease(left: step, right: 0) : Ease(left: 0, right: step)
+                _ = applyOnce(gentler(plan, tryEase), to: image, plate: plate, mask: bitmap, others: others)
+                if ProcessInfo.processInfo.environment["SEAMDBG"] != nil { print(String(format: "SIDE %@ %.0f %% seam %.1f", left ? "left" : "right", step * 100, lastSeam)) }
+                if lastSeam <= seamLimit {
+                    if left { sides.left = step } else { sides.right = step }
+                    break
+                }
+            }
+        }
+        var tries: [Ease] = []
+        if sides.left > 0 && sides.right > 0 { tries.append(sides) }
+        if sides.left >= sides.right && sides.left > 0 { tries.append(Ease(left: sides.left, right: 0)) }
+        if sides.right > 0 { tries.append(Ease(left: 0, right: sides.right)) }
+        if sides.left > 0 && sides.left < sides.right { tries.append(Ease(left: sides.left, right: 0)) }
+        for e in tries {
+            let img = applyOnce(gentler(plan, e), to: image, plate: plate, mask: bitmap, others: others)
+            if lastSeam <= seamLimit {
+                lastSides = e
+                Diag.log(String(format: "slimming per side: left %.0f %%, right %.0f %%", e.left * 100, e.right * 100))
+                if ProcessInfo.processInfo.environment["SEAMDBG"] != nil { print(String(format: "SIDES left %.0f %% right %.0f %%, seam %.1f", e.left * 100, e.right * 100, lastSeam)) }
+                return img
+            }
+        }
+        // Nothing stays clean: no slimming at all on this photo, the person stays where they were.
+        lastSides = Ease(left: 0, right: 0)
+        return unmoved(image, bitmap)
     }
 
     static func applyOnce(_ plan: WarpPlan, to image: CIImage, plate: CIImage, mask bitmap: MaskBitmap, others: CIImage? = nil) -> CIImage {

@@ -778,16 +778,19 @@ final class EditSession: ObservableObject, Identifiable {
     private func renderSharp(generation wanted: Int) async {
         guard let analysis else { return }
         let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
-        let (image, limited, ease) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool, Double) in
+        let (image, limited, ease) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool, PersonLayer.Ease) in
             autoreleasepool {
                 PersonLayer.lastEase = 1
                 let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate))
-                return (image, Warper.lastLimited, PersonLayer.lastEase)
+                return (image, Warper.lastLimited, PersonLayer.lastSides)
             }
         }.value
         guard let image, wanted >= self.shownGeneration else { return }
         sharpEase = (wanted, ease)
-        if limited { appliedNote = "Shape edits toned down on this photo to keep the background clean" }
+        if limited || ease.amount < 0.99 {
+            appliedNote = ease.amount < 0.01 ? "Body shape left as it is here: the background behind it couldn't stay clean"
+                                             : "Shape edits toned down on this photo to keep the background clean"
+        }
         preview = image
         shownGeneration = wanted
         shownIsSharp = true
@@ -820,7 +823,7 @@ final class EditSession: ObservableObject, Identifiable {
     }
 
     /// How much slimming the sharp preview kept, and for which state: the full-size photo uses the same.
-    private var sharpEase: (generation: Int, ease: Double)?
+    private var sharpEase: (generation: Int, ease: PersonLayer.Ease)?
 
     func renderFullSizeImage(maxSide: CGFloat? = nil, cropped: Bool = true) async -> CGImage? {
         let recipe = recipe, crop = cropped ? crop : CropSettings(), smooth = smoothStrokes, pushes = pushes

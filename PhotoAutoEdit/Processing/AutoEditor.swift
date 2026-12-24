@@ -49,11 +49,11 @@ enum AutoEditor {
         let full = analysis.scaled(by: source.extent.width / max(preview.extent.width, 1))
         // The quality check for the slimming on the 1600 px copy, as the editor's preview does it;
         // the full-size photo then gets exactly that (and is many times faster).
-        var ease: Double?
+        var ease: PersonLayer.Ease?
         if plate != nil {
             PersonLayer.lastEase = 1
             _ = PhotoEditor.render(erasedPreview, analysis: analysis, recipe: recipe, cleanPlate: plate)
-            ease = PersonLayer.lastEase
+            ease = PersonLayer.lastSides
         }
         let image = PersonLayer.withEase(ease) { PhotoEditor.render(photo, analysis: full, recipe: recipe, cleanPlate: plate) }
         return Result(image: image, recipe: recipe)
