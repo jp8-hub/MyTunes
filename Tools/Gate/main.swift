@@ -477,6 +477,35 @@ func checkTones(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) ->
     return "tones " + parts.joined(separator: ", ")
 }
 
+/// Several photos at once (AutoEditor, at full size as the batch does it): the waist and arms the
+/// editor offers really change there too, and the background away from the person stays exactly.
+func checkBatch(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
+    let available = analysis.availableFeatures()
+    guard available.contains(.waist) || available.contains(.arms), let mask = analysis.personBitmap else { return nil }
+    // As a camera photo: bigger than the 1600 px the photo is looked at.
+    let k = 2400 / max(source.extent.width, source.extent.height)
+    let big = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
+    guard let (bigImage, cg) = plain(big) else { return nil }
+    var r = recipe(nil, 0)
+    for f in [EditFeature.waist, .arms] where available.contains(f) { r[f] = FeatureSetting(enabled: true, amount: -1, option: f.defaultSetting.option) }
+    PersonLayer.lastMovedMask = nil
+    let base = AutoEditor.edit(cg, recipe: recipe(nil, 0)).image
+    let edited = AutoEditor.edit(cg, recipe: r).image
+    let moved = PersonLayer.lastMovedMask
+    var box = CGRect.null
+    for y in stride(from: 0, to: mask.height, by: 4) { for x in stride(from: 0, to: mask.width, by: 4) where mask.pixels[y * mask.width + x] > 127 {
+        box = box.union(CGRect(x: x, y: mask.height - 1 - y, width: 1, height: 1)) } }
+    let sx = bigImage.extent.width / CGFloat(mask.width), sy = bigImage.extent.height / CGFloat(mask.height)
+    let body = CGRect(x: box.minX * sx, y: box.minY * sy, width: box.width * sx, height: box.height * sy)
+    let change = meanDiff(base, edited, body)
+    let touched = untouchedBackground(base, edited, mask: mask, moved: moved)
+    checks += 2
+    if change < 0.15 { failures.append(String(format: "%@ batch: waist/arms change nothing at full size (%.2f)", name, change)) }
+    if touched > 0 { failures.append("\(name) batch: \(touched) background pixels away from the person changed") }
+    _ = bigImage
+    return String(format: "batch body %.2f bg %d px", change, touched)
+}
+
 /// Finger liquify: a push from inside the person's outline moves them there, the background away
 /// from them stays exactly as it was, and a push that starts on the background changes nothing.
 func checkLiquify(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis) -> String? {
@@ -735,6 +764,7 @@ for path in CommandLine.arguments.dropFirst() where path != "-v" {
     if let othersLine = checkOthers(name, source, analysis) { extras.append(othersLine) }
     extras.append(checkTones(name, source, analysis))
     if let liq = checkLiquify(name, source, analysis) { extras.append(liq) }
+    if let batchLine = checkBatch(name, source, analysis) { extras.append(batchLine) }
     // A hard shadow across the photo (as on a sunny day): every face and body tool must still work.
     if name == "selftest-portrait.jpg" || name == "selftest-sit-bench.jpg" {
         let e = source.extent

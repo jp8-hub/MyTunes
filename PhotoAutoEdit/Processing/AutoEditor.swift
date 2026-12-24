@@ -18,19 +18,36 @@ enum AutoEditor {
     static func edit(_ cgImage: CGImage, recipe: EditRecipe, focusCentres: [CGPoint]? = nil,
                      lightShift: [EditFeature: Double] = [:]) -> Result {
         let source = CIImage(cgImage: cgImage)
-        let analysis = PhotoAnalysis.analyze(cgImage).focused(onCentres: focusCentres)
+        // Exactly as the editor does it: everything is found on a 1600 px copy (the same people, the
+        // same waist, the same clean background), then the full-size photo is rendered from that.
+        let k = min(1, 1600 / max(source.extent.width, source.extent.height))
+        var preview = source
+        if k < 1 {
+            preview = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
+            preview = preview.cropped(to: preview.extent.integral)
+        }
+        guard let previewCG = PhotoEditor.context.createCGImage(preview, from: preview.extent) else {
+            return Result(image: source, recipe: recipe)
+        }
+        preview = CIImage(cgImage: previewCG)
+        let analysis = PhotoAnalysis.analyze(previewCG).focused(onCentres: focusCentres)
         var recipe = recipe
         if let target = recipe.lookTarget, recipe.isTuneOn(.background) {
-            recipe = LookMatcher.match(source, recipe: recipe, target: target)
+            recipe = LookMatcher.match(preview, recipe: recipe, target: target)
         }
         for (feature, shift) in lightShift {
             recipe[feature] = FeatureSetting(enabled: true, amount: min(1, max(-1, recipe[feature].amount + shift)), option: recipe[feature].option)
         }
-        let erased = PhotoEditor.erase(source, analysis: analysis,
-                                       removePeople: recipe.isActive(.removePeople), strokes: [])
+        var photo = source
+        var erasedPreview = preview
+        if recipe.isActive(.removePeople) {
+            erasedPreview = PhotoEditor.erase(preview, analysis: analysis, removePeople: true, strokes: [])
+            photo = PhotoEditor.upscaledErase(original: source, preview: preview, erased: erasedPreview)
+        }
         // The person as their own layer: only computed when there are shape edits for them.
-        let plate = Reshaper.plan(for: analysis, recipe: recipe).isEmpty ? nil : PersonLayer.cleanPlate(erased, analysis: analysis)
-        return Result(image: PhotoEditor.render(erased, analysis: analysis, recipe: recipe, cleanPlate: plate), recipe: recipe)
+        let plate = Reshaper.plan(for: analysis, recipe: recipe).isEmpty ? nil : PersonLayer.cleanPlate(erasedPreview, analysis: analysis)
+        let full = analysis.scaled(by: source.extent.width / max(preview.extent.width, 1))
+        return Result(image: PhotoEditor.render(photo, analysis: full, recipe: recipe, cleanPlate: plate), recipe: recipe)
     }
 
     /// Writes the image as a JPEG file.
