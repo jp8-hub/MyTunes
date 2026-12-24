@@ -24,6 +24,32 @@ enum SharedStore {
         return ok == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
     }
 
+    /// Photos shared to MyTune from another app (Photos: Share > MyTune). The share sheet gives an
+    /// extension far too little memory to tune a photo well (iOS ended it at about 120 MB), so it
+    /// only puts the photo here and opens the app, which tunes it at full quality.
+    static var inbox: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?
+            .appendingPathComponent("Inbox", isDirectory: true)
+    }
+
+    /// The link the share extension opens the app with.
+    static let inboxLink = URL(string: "mytune://shared")!
+
+    /// The shared photos waiting, moved into this app's own temporary folder (oldest first); the
+    /// inbox is empty afterwards.
+    static func takeInbox() -> [URL] {
+        guard let inbox, let names = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: [.creationDateKey]) else { return [] }
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("Shared-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let sorted = names.filter { !$0.lastPathComponent.hasPrefix(".") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var out: [URL] = []
+        for url in sorted {
+            let to = target.appendingPathComponent(url.lastPathComponent)
+            if (try? FileManager.default.moveItem(at: url, to: to)) != nil { out.append(to) } else { try? FileManager.default.removeItem(at: url) }
+        }
+        return out
+    }
+
     static func trace(_ step: String) {
         guard let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return }
         let url = folder.appendingPathComponent("extension-trace.log")

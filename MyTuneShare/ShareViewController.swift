@@ -161,6 +161,10 @@ final class ShareViewController: UIViewController {
         SharedStore.trace("share: tune ok, photos \(providers.count), memory \(SharedStore.memoryMB) MB")
         spinner.startAnimating()
         let total = min(providers.count, 30)
+        if Self.handsToApp {
+            handToApp(providers.prefix(total).map { $0 })
+            return
+        }
         work = Task { @MainActor in
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("MyTuneShare-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -312,6 +316,57 @@ final class ShareViewController: UIViewController {
 
     /// The share sheet gives an extension only about 120 MB: 2048 px (sharp on any screen), or 1600 px
     /// when the extension already uses a lot.
+    /// The share sheet gives an extension about 120 MB: iOS ended MyTune here while it tuned a
+    /// photo. So the photo goes to the app, which tunes it at full quality, and opens there.
+    private static let handsToApp = true
+
+    private func handToApp(_ providers: [NSItemProvider]) {
+        status.text = providers.count == 1 ? "Opening your photo in MyTune…" : "Opening your \(providers.count) photos in MyTune…"
+        work = Task { @MainActor in
+            guard let inbox = SharedStore.inbox else { return }
+            try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let stamp = Int(Date().timeIntervalSince1970 * 1000)
+            var copied = 0
+            for (index, provider) in providers.enumerated() {
+                if Task.isCancelled { return }
+                if await Self.copy(provider, into: inbox, name: String(format: "%013d-%02d", stamp, index)) != nil { copied += 1 }
+            }
+            SharedStore.trace("share: handed \(copied) of \(providers.count) to the app, memory \(SharedStore.memoryMB) MB")
+            spinner.stopAnimating()
+            guard copied > 0 else {
+                status.text = "This photo couldn't be read."
+                closeButton.configuration?.title = "OK"
+                return
+            }
+            let opened = Self.openApp(from: self)
+            SharedStore.trace("share: open app \(opened ? "asked" : "not possible")")
+            if opened {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                extensionContext?.completeRequest(returningItems: nil)
+            } else {
+                status.text = "Your photo is waiting in MyTune: open the MyTune app to see it tuned."
+                closeButton.configuration?.title = "Done"
+            }
+        }
+    }
+
+    /// Opens MyTune: an extension can't call the app's open method directly, so it is found along
+    /// the responder chain.
+    private static func openApp(from responder: UIResponder) -> Bool {
+        let selector = NSSelectorFromString("openURL:options:completionHandler:")
+        var next: UIResponder? = responder
+        while let current = next {
+            if current.isKind(of: NSClassFromString("UIApplication")!), current.responds(to: selector) {
+                typealias Open = @convention(c) (NSObject, Selector, NSURL, NSDictionary, Any?) -> Void
+                let open = unsafeBitCast(current.method(for: selector), to: Open.self)
+                open(current, selector, SharedStore.inboxLink as NSURL, NSDictionary(), nil)
+                return true
+            }
+            next = current.next
+        }
+        return false
+    }
+
     private static var workingSide: CGFloat { SharedStore.memoryMB > 60 ? 1600 : 2048 }
 
     /// A shared Live Photo's photo and movie, as files of our own.

@@ -25,6 +25,27 @@ struct HomeView: View {
     struct BatchJob: Hashable {
         let id = UUID()
         let items: [PhotosPickerItem]
+        var files: [URL] = []
+    }
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// Photos shared from the Photos app (Share > MyTune): one opens in the editor, several in a batch.
+    private func openShared() {
+        let files = SharedStore.takeInbox()
+        guard !files.isEmpty, store.profile != nil else { return }
+        if files.count == 1 {
+            guard let data = try? Data(contentsOf: files[0]), let image = UIImage(data: data) else { return }
+            let opened = EditSession(image: image.resized(maxSide: 4096), recipe: store.recipeForNewPhoto(), isAutoEdit: true)
+            opened.origin = PhotoOrigin(data: data)
+            opened.habits = store.habits
+            opened.startAutosave()
+            batch = nil
+            session = opened
+        } else {
+            session = nil
+            batch = BatchJob(items: [], files: files)
+        }
     }
 
     /// Once, after the first photo was saved and the user is back home: how to use MyTune from the
@@ -130,9 +151,11 @@ struct HomeView: View {
                 PhotoResultView(session: session)
             }
             .navigationDestination(item: $batch) { job in
-                BatchView(items: job.items, recipe: store.recipeForNewPhoto(), demoPhotos: demoBatch)
+                BatchView(items: job.items, sharedFiles: job.files, recipe: store.recipeForNewPhoto(), demoPhotos: demoBatch)
             }
         }
+        .onOpenURL { url in if url.scheme == "mytune" { openShared() } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { openShared() } }
         .task {
             #if DEBUG && targetEnvironment(simulator)
             // `-demo-editor` (simulator only): open a bundled test photo, to look at the editor.
@@ -158,6 +181,7 @@ struct HomeView: View {
                 return
             }
             #endif
+            openShared()
             await offerPhotosGuide()
             // The app stopped while a photo was open: offer to carry on with it.
             guard session == nil, recovered == nil, let found = Autosave.load() else { return }

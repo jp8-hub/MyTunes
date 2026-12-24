@@ -394,7 +394,7 @@ struct EditorView: View {
                 }
 
                 if let tool = brushTool, !isCropping {
-                    Text(eraserOn ? "Rub out what you painted" : tool == .erase ? "Paint over what should go · two fingers zoom"
+                    Text(eraserOn ? (tool == .smooth ? "Brush to take the smoothing away" : "Brush over your marking to take it away") : tool == .erase ? "Paint over what should go · two fingers zoom"
                          : tool == .liquify ? "Push your body into shape · two fingers zoom"
                          : "Paint where the skin should be smoother · two fingers zoom")
                         .font(.footnote.bold())
@@ -819,7 +819,6 @@ struct EditorView: View {
                 Text("What MyTune set for this photo. Fine-tune it here.")
                     .font(.footnote).foregroundStyle(Theme.muted)
             }
-            tuneStrengthRow
             VStack(spacing: 0) {
                 ForEach(Array(yourTune.enumerated()), id: \.element) { index, feature in
                     if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 44) }
@@ -830,34 +829,6 @@ struct EditorView: View {
         }
     }
 
-    /// All of MyTune's edits on this photo at once, from none to as learned.
-    private var tuneStrengthRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Tune strength", systemImage: "dial.medium")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-                Text("\(Int((session.tuneStrength * 100).rounded())) %")
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Theme.blush)
-            }
-            Slider(value: Binding(get: { session.tuneStrength },
-                                  set: { session.setTuneStrength(($0 * 20).rounded() / 20) }),
-                   in: 0...1,
-                   onEditingChanged: { editing in if !editing { Haptics.tick() } })
-                .tint(Theme.blush)
-                .accessibilityLabel("Tune strength")
-                .accessibilityValue("\(Int((session.tuneStrength * 100).rounded())) percent")
-            HStack {
-                Text("subtle").font(.caption).foregroundStyle(Theme.muted)
-                Spacer()
-                Text("full tune").font(.caption).foregroundStyle(Theme.muted)
-            }
-        }
-        .padding(.vertical, 10)
-        .toolCard()
-    }
 
     /// Opens or folds every other tool, by area.
     private var allToolsHeader: some View {
@@ -1048,11 +1019,16 @@ struct EditorView: View {
     /// Brush or rub out, brush size, and undo for each stroke.
     private func brushSettings(undo: @escaping () -> Void, clear: @escaping () -> Void, canUndo: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            // What each mode does, in plain words: mark an area, or take your marking away again
+            // (the photo itself is never rubbed out).
             Picker("Mode", selection: $eraserOn) {
-                Label("Paint", systemImage: "paintbrush").tag(false)
-                Label("Rub out", systemImage: "eraser.line.dashed").tag(true)
+                Label(brushTool == .smooth ? "Smooth" : "Mark", systemImage: "paintbrush").tag(false)
+                Label(brushTool == .smooth ? "Undo smoothing" : "Unmark", systemImage: "eraser.line.dashed").tag(true)
             }
             .pickerStyle(.segmented)
+            Text(eraserOn ? (brushTool == .smooth ? "Brush over a spot to take the smoothing away there." : "Brush over your marking to take it away.")
+                          : (brushTool == .smooth ? "Brush over skin to smooth it." : "Brush over what should go."))
+                .font(.caption).foregroundStyle(Theme.muted)
             HStack {
                 Text("Size").font(.footnote)
                 Slider(value: $brushSize, in: 0...1).tint(Theme.blush)

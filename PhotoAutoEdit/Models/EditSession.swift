@@ -687,9 +687,24 @@ final class EditSession: ObservableObject, Identifiable {
 
     /// Shows edits live while a slider moves: a small, fast draft right away (and again as
     /// soon as the last one is done), then the sharp preview once the finger rests.
+    /// A batch photo that isn't on screen: changing it renders nothing (no drafts, no sharp or
+    /// full-size previews) until it is shown again. With many photos open, those renders all at
+    /// once used up the phone's memory.
+    var isQuiet = false {
+        didSet {
+            guard isQuiet != oldValue else { return }
+            if isQuiet {
+                renderTask?.cancel(); detailTask?.cancel(); detail = nil; draft = nil
+            } else {
+                scheduleRender()
+            }
+        }
+    }
+
     private func scheduleRender() {
         guard analysis != nil else { return }
         generation += 1
+        if isQuiet { renderTask?.cancel(); detailTask?.cancel(); detail = nil; return }
         detailTask?.cancel()
         detail = nil
         renderDraft()
@@ -868,6 +883,23 @@ final class EditSession: ObservableObject, Identifiable {
                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
             }
         }.value
+    }
+
+    /// For a batch photo not on screen: works out at preview size how much slimming stays clean
+    /// (quick), then renders the full-size photo with that, one picture at a time.
+    func renderQuietly() async -> CGImage? {
+        guard let analysis else { return nil }
+        let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
+        let wanted = generation
+        let ease = await Task.detached(priority: .userInitiated) { () -> PersonLayer.Ease in
+            autoreleasepool {
+                PersonLayer.lastEase = 1
+                _ = PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate)
+                return PersonLayer.lastSides
+            }
+        }.value
+        sharpEase = (wanted, ease)
+        return await renderFullSizeImage()
     }
 
     /// Renders at full size and writes the file (HEIC or JPEG, with the photo's date, place and HDR).

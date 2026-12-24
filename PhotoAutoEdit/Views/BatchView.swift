@@ -10,6 +10,8 @@ import Vision
 /// 4. A grid of the edited photos: hold one to see the original, tap it to fine-tune it.
 struct BatchView: View {
     let items: [PhotosPickerItem]
+    /// Photos shared from another app, as files.
+    var sharedFiles: [URL] = []
     let recipe: EditRecipe
     /// Simulator screenshots only: photos given directly instead of picked.
     var demoPhotos: [UIImage] = []
@@ -154,7 +156,7 @@ struct BatchView: View {
         .sheet(isPresented: Binding(get: { shareFiles != nil }, set: { if !$0 { shareFiles = nil } })) {
             ShareSheet(items: shareFiles ?? [])
         }
-        .navigationDestination(item: Binding(get: { fineTuning.map(PhotoRef.init) }, set: { if $0 == nil { fineTuning = nil } })) { ref in
+        .navigationDestination(item: Binding(get: { fineTuning.map(PhotoRef.init) }, set: { if $0 == nil { fineTuning?.session?.isQuiet = true; fineTuning = nil } })) { ref in
             if let session = ref.photo.session {
                 BatchFineTuneView(session: session) { image in await finishFineTune(ref.photo, image: image) }
             }
@@ -552,8 +554,9 @@ struct BatchView: View {
                 for (feature, shift) in offer.lightShift {
                     own[feature] = FeatureSetting(enabled: true, amount: min(1, max(-1, own[feature].amount + shift)), option: own[feature].option)
                 }
+                session.isQuiet = true
                 session.recipe = own
-                let image = await session.renderFullSizeImage()
+                let image = await session.renderQuietly()
                 if let image {
                     let folder = folder, origin = photo.origin, crop = session.crop.isCropped ? session.crop.rect : nil
                     if let old = photo.edited { try? FileManager.default.removeItem(at: old) }
@@ -596,10 +599,12 @@ struct BatchView: View {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var all: [FaceMatch.Face] = []
         var extras: [(photo: Photo, centre: CGPoint, faceCentre: CGPoint, size: CGFloat, crop: UIImage?)] = []
-        for index in 0..<max(items.count, demoPhotos.count) {
+        for index in 0..<max(items.count, demoPhotos.count, sharedFiles.count) {
             if cancelled { return }
             let photo = Photo()
-            let loaded = index < items.count ? try? await items[index].loadTransferable(type: Data.self) : demoPhotos[index].jpegData(compressionQuality: 0.9)
+            let loaded = index < items.count ? try? await items[index].loadTransferable(type: Data.self)
+                : index < sharedFiles.count ? try? Data(contentsOf: sharedFiles[index])
+                : demoPhotos[index].jpegData(compressionQuality: 0.9)
             if let data = loaded, let image = UIImage(data: data) {
                 photo.origin = PhotoOrigin(data: data)
                 let upright = image.resized(maxSide: 4096)
@@ -756,6 +761,7 @@ struct BatchView: View {
             photo.session?.origin = photo.origin
             photo.session?.habits = store.habits
         }
+        photo.session?.isQuiet = false
         if photo.session != nil { fineTuning = photo }
     }
 
@@ -777,6 +783,7 @@ struct BatchView: View {
                 withAnimation { offer = found }
             }
         }
+        photo.session?.isQuiet = true
         fineTuning = nil
     }
 
