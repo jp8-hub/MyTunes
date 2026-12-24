@@ -161,6 +161,78 @@ enum PersonLayer {
                             arguments: [image.clampedToExtent(), soft.clampedToExtent(), hole.clampedToExtent(), lines.clampedToExtent(), step, lineOnly ? 1 : 0])?.cropped(to: extent)
     }
 
+    /// The uncovered strip filled with the photo's own background, mirrored across the person's
+    /// outline (widened past its soft dark fringe): a pixel some way inside reads the background the
+    /// same way outside. Real grain and real sharpness, and no border where the fill meets the photo
+    /// (right at the outline the mirror is the photo itself). Where the mirror lands on a person (an
+    /// arm against the body, someone close) it gives nothing (alpha 0) and the other fills are used.
+    static func mirrored(_ image: CIImage, mask: CIImage, side: CGFloat, avoid: CIImage?) -> CIImage? {
+        let extent = image.extent
+        let hole = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(2, side * 0.007)]).cropped(to: extent)
+        let soft = hole.clampedToExtent().applyingGaussianBlur(sigma: Double(max(2, side * 0.006))).cropped(to: extent)
+        var blocked = hole
+        if let avoid { blocked = blocked.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: avoid]).cropped(to: extent) }
+        guard let kernel = mirrorKernel else { return nil }
+        let step = max(1, side * 0.0008)
+        let reach = side * 0.06
+        return kernel.apply(extent: extent, roiCallback: { _, r in r.insetBy(dx: -reach, dy: -reach) },
+                            arguments: [image.clampedToExtent(), soft.clampedToExtent(), hole.clampedToExtent(), blocked.clampedToExtent(), step, side * 0.012])?.cropped(to: extent)
+    }
+
+    private static let mirrorKernel = CIKernel(source: """
+        kernel vec4 mirrorFill(sampler src, sampler soft, sampler hole, sampler blocked, float stepLen, float margin) {
+            vec2 p = destCoord();
+            if (sample(hole, samplerTransform(hole, p)).r < 0.5) { return sample(src, samplerTransform(src, p)); }
+            float l = sample(soft, samplerTransform(soft, p + vec2(-2.0, 0.0))).r;
+            float r = sample(soft, samplerTransform(soft, p + vec2(2.0, 0.0))).r;
+            float d = sample(soft, samplerTransform(soft, p + vec2(0.0, -2.0))).r;
+            float u = sample(soft, samplerTransform(soft, p + vec2(0.0, 2.0))).r;
+            vec2 g = vec2(r - l, u - d);
+            if (length(g) < 0.00001) { return vec4(0.0); }
+            vec2 dir = -normalize(g) * stepLen;
+            vec2 q = p;
+            float n = 0.0;
+            float found = 0.0;
+            for (int i = 0; i < 60; i++) {
+                if (found < 0.5) {
+                    q += dir;
+                    n += 1.0;
+                    if (sample(hole, samplerTransform(hole, q)).r < 0.5) { found = 1.0; }
+                }
+            }
+            if (found < 0.5) { return vec4(0.0); }
+            // The outline exactly (between the last step inside and the first outside), so the
+            // mirror moves smoothly from pixel to pixel instead of in steps.
+            vec2 lo = q - dir, hi = q;
+            for (int k = 0; k < 6; k++) {
+                vec2 mid = 0.5 * (lo + hi);
+                if (sample(hole, samplerTransform(hole, mid)).r < 0.5) { hi = mid; } else { lo = mid; }
+            }
+            vec2 edge = 0.5 * (lo + hi);
+            // As far outside the outline as p is inside it.
+            vec2 m = 2.0 * edge - p;
+            // Nothing of a person on the way out there or a little beyond (a hand resting near
+            // the arm, its shadowed edge): the mirror would carry it in.
+            vec2 o0 = normalize(dir);
+            float span = length(m - edge) + margin;
+            float b = 0.0;
+            for (int k = 1; k <= 10; k++) {
+                vec2 t = edge + o0 * (span * float(k) / 10.0);
+                b = max(b, sample(blocked, samplerTransform(blocked, t)).r);
+            }
+            float w = 1.0 - smoothstep(0.2, 0.5, b);
+            vec4 c = sample(src, samplerTransform(src, m));
+            // Only an even background is mirrored: where something else starts out there (a door
+            // frame, a sofa edge beside the arm), its mirror image would show as a second edge.
+            vec2 o = normalize(dir);
+            vec3 near = sample(src, samplerTransform(src, edge + o * 2.0)).rgb;
+            vec3 mid = sample(src, samplerTransform(src, mix(edge, m, 0.5))).rgb;
+            float change = max(length(c.rgb - near), length(mid.rgb - near));
+            w *= 1.0 - smoothstep(0.16, 0.28, change);
+            return vec4(c.rgb * w, w);
+        }
+        """)
+
     private static let extrudeKernel = CIKernel(source: """
         kernel vec4 extrude(sampler src, sampler soft, sampler hole, sampler lines, float stepLen, float lineOnly) {
             vec2 p = destCoord();
@@ -651,9 +723,20 @@ enum PersonLayer {
         // filled by carrying the real background straight in across the outline, so every line
         // simply continues; copied patches broke those lines into blobs.
         var plateUsed = plate.cropped(to: extent)
+        // First choice: the photo's own background, mirrored in (sharp, with its own grain).
+        var realFill: CIImage?   // fill made of the photo's own pixels: no matching, no added grain
+        if ProcessInfo.processInfo.environment["NOMIRROR"] == nil,
+           let mirror = mirrored(image, mask: mask, side: side, avoid: others.map { o in
+               o.transformed(by: CGAffineTransform(translationX: -o.extent.minX, y: -o.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: extent.width / max(o.extent.width, 1), y: extent.height / max(o.extent.height, 1)))
+                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY)).cropped(to: extent) }) {
+            plateUsed = mirror.composited(over: plateUsed).cropped(to: extent)
+            realFill = mirror
+        }
         if ProcessInfo.processInfo.environment["NOEXTRUDE"] == nil,
            let ext = extruded(image, mask: mask, side: side, lineOnly: ProcessInfo.processInfo.environment["OLDEXT"] == nil) {
             plateUsed = ProcessInfo.processInfo.environment["OLDEXT"] == nil ? ext.composited(over: plateUsed).cropped(to: extent) : ext
+            if let mirror = realFill { realFill = ext.composited(over: mirror).cropped(to: extent) }
         }
         var matched = matching(plateUsed, to: image, area: gone, around: beside)
         // The fill comes from a smaller picture and is smoother than the photo at full size: the
@@ -662,6 +745,7 @@ enum PersonLayer {
         if ProcessInfo.processInfo.environment["NOGRAIN"] == nil, let grained = withGrain(matched, photo: image, hole: personFringe.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: gone]).cropped(to: extent)) {
             matched = grained
         }
+        if let realFill { matched = realFill.composited(over: matched).cropped(to: extent) }
         let filledBackground = matched.cropped(to: extent)
             .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: gone])
         // Narrow gaps between two parts of the person (an armpit, an arm resting on the body): what
