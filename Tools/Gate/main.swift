@@ -764,7 +764,7 @@ func checkRealShape(_ name: String, _ source: CIImage, _ analysis: PhotoAnalysis
         // Without found elbows the arm's place isn't known here: then this can't be measured.
         if outfitShare > 1.0 && (feature == .waist || !segs.isEmpty) { bad.append(String(format: "outfit away from the arm changed %.1f %% (%d of %d on other people, %d at heads, %d joints)", outfitShare, outfitOthers, outfit, outfitHeads, j.count)) }
         if farBackground > max(4, background / 5000) { bad.append("background beyond the strip changed \(farBackground) px") }
-        if sharp < 0.5 { bad.append(String(format: "uncovered strip blurred (sharpness %.2f)", sharp)) }
+        if sharp < 0.7 { bad.append(String(format: "uncovered strip blurred (sharpness %.2f)", sharp)) }
         if !bad.isEmpty { failures.append("\(name) \(feature.rawValue) -100: " + bad.joined(separator: ", ")) }
         notes.append(String(format: "%@ %@ strip %.2f", feature.rawValue, ratio.map { String(format: "%.2f", $0) } ?? "?", sharp))
     }
