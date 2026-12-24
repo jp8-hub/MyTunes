@@ -77,6 +77,8 @@ struct BatchView: View {
     @State private var batchRecipe: EditRecipe?
     /// Manual changes made on one photo, offered for all the others.
     @State private var offer: ApplyOffer?
+    /// Choosing which photos get the changes from one photo (nil: not choosing).
+    @State private var applyTargets: Set<UUID>?
     @State private var applyingAll = false
     @State private var batchShift: [EditFeature: Double] = [:]
 
@@ -390,7 +392,25 @@ struct BatchView: View {
                     guard phase == .done else { return }
                     comparing = pressing ? photo.id : (comparing == photo.id ? nil : comparing)
                 }
+                .overlay {
+                    if let targets = applyTargets, let offer, photo.id != offer.from {
+                        RoundedRectangle(cornerRadius: Theme.Radius.m, style: .continuous)
+                            .strokeBorder(targets.contains(photo.id) ? Theme.blush : .clear, lineWidth: 3)
+                            .overlay(alignment: .topTrailing) {
+                                Image(systemName: targets.contains(photo.id) ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3).foregroundStyle(targets.contains(photo.id) ? Theme.blush : .white)
+                                    .shadow(color: .black.opacity(0.35), radius: 3).padding(6)
+                            }
+                    }
+                }
                 .simultaneousGesture(TapGesture().onEnded {
+                    if var targets = applyTargets, let offer {
+                        guard photo.id != offer.from else { return }
+                        if targets.contains(photo.id) { targets.remove(photo.id) } else { targets.insert(photo.id) }
+                        applyTargets = targets
+                        Haptics.toggle()
+                        return
+                    }
                     guard phase == .done, photo.original != nil, comparing == nil else { return }
                     openFineTune(photo)
                 })
@@ -442,15 +462,33 @@ struct BatchView: View {
             Text(offer.titles.prefix(4).joined(separator: ", ") + (offer.titles.count > 4 ? " and \(offer.titles.count - 4) more" : "") +
                  ". Face and body changes go only to " + (myName == "You" ? "you" : myName) + "; each photo is checked on its own, the background never bends.")
                 .font(.footnote).foregroundStyle(Theme.muted)
-            HStack {
-                Button { Task { await applyToAll(offer) } } label: {
-                    Label(applyingAll ? "Applying… \(progress) of \(photos.count - 1)" : "Apply to all", systemImage: "checkmark")
-                        .frame(maxWidth: .infinity)
+            if let targets = applyTargets {
+                Text("Tap the photos that should get these changes.").font(.footnote.weight(.medium)).foregroundStyle(Theme.ink)
+                HStack {
+                    Button { Task { await applyToAll(offer, only: targets) } } label: {
+                        Label(applyingAll ? "Applying… \(progress) of \(targets.count)" : "Apply to \(targets.count) photo\(targets.count == 1 ? "" : "s")",
+                              systemImage: "checkmark").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PrimaryButtonStyle()).disabled(applyingAll || targets.isEmpty)
+                    Button("Cancel") { withAnimation { applyTargets = nil } }
+                        .buttonStyle(SecondaryButtonStyle()).disabled(applyingAll)
                 }
-                .buttonStyle(PrimaryButtonStyle()).disabled(applyingAll)
-                Button("Not now") { withAnimation { self.offer = nil } }
+            } else {
+                HStack {
+                    Button { Task { await applyToAll(offer) } } label: {
+                        Label(applyingAll ? "Applying… \(progress) of \(photos.count - 1)" : "Apply to all", systemImage: "checkmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PrimaryButtonStyle()).disabled(applyingAll)
+                    Button("Choose") {
+                        withAnimation { applyTargets = Set(photos.filter { $0.id != offer.from && $0.edited != nil }.map(\.id)) }
+                    }
                     .buttonStyle(SecondaryButtonStyle()).disabled(applyingAll)
+                }
+                Button("Not now") { withAnimation { self.offer = nil } }
+                    .font(.footnote).foregroundStyle(Theme.muted).disabled(applyingAll)
             }
+            Text("Your saved MyTune stays as it is.").font(.caption2).foregroundStyle(Theme.muted)
         }
         .padding(Theme.Space.m)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.blush.opacity(0.08)))
@@ -493,14 +531,18 @@ struct BatchView: View {
     /// Re-edits every other photo with the changes, one at a time (memory stays low). Each photo
     /// gets its own analysis and safety checks: only the chosen person's face and body are changed,
     /// a shape that would bend the background is held back there, exactly as in the first pass.
-    private func applyToAll(_ offer: ApplyOffer) async {
+    private func applyToAll(_ offer: ApplyOffer, only targets: Set<UUID>? = nil) async {
         applyingAll = true
         progress = 0
         let newRecipe = Self.merged(batchRecipe ?? recipe, offer)
-        batchRecipe = newRecipe
-        for (feature, shift) in offer.lightShift { batchShift[feature, default: 0] += shift }
-        let totalShift = batchShift
-        for (index, photo) in photos.enumerated() where photo.id != offer.from {
+        var totalShift = batchShift
+        for (feature, shift) in offer.lightShift { totalShift[feature, default: 0] += shift }
+        if targets == nil {
+            // For the whole batch: later fine-tuning starts from this too.
+            batchRecipe = newRecipe
+            batchShift = totalShift
+        }
+        for (index, photo) in photos.enumerated() where photo.id != offer.from && (targets?.contains(photo.id) ?? true) {
             if cancelled { break }
             if let session = photo.session {
                 // Fine-tuned before: the changes on top of that photo's own edits (its brushes stay).
@@ -541,7 +583,7 @@ struct BatchView: View {
             version += 1
         }
         applyingAll = false
-        withAnimation { self.offer = nil }
+        withAnimation { self.offer = nil; applyTargets = nil }
         Haptics.done()
     }
 
