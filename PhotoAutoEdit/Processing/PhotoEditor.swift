@@ -10,7 +10,12 @@ enum PhotoEditor {
     static let minimumTilt = 1.0 * .pi / 180
     static let maximumTilt = 10.0 * .pi / 180
 
-    static let context = CIContext(options: [.cacheIntermediates: false])
+    /// Set while several photos are edited with the app in the background: iOS doesn't let apps use
+    /// the graphics chip there, so the same filters run on the processor (slower, the same picture).
+    nonisolated(unsafe) static var useCPU = ProcessInfo.processInfo.environment["CPUCI"] != nil
+    private static let gpuContext = CIContext(options: [.cacheIntermediates: false])
+    private static let cpuContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
+    static var context: CIContext { useCPU ? cpuContext : gpuContext }
 
     /// The AI fill (LaMa) when the model is in the app; the Mac harness turns it off to compare.
     nonisolated(unsafe) static var useNeuralFill = true

@@ -643,33 +643,69 @@ struct BatchView: View {
         return photo.peopleCount == 0 ? [] : nil
     }
 
-    /// One photo after another, so memory stays low even for many photos.
+    /// One photo after another, so memory stays low even for many photos. Goes on when the user
+    /// leaves the app (iOS 26 and later); a photo cut off by leaving or coming back is done again.
     private func editAll() async {
         phase = .editing
         progress = 0
+        let background = BatchBackground()
+        background.begin(total: photos.count)
+        var allDone = true
         for (index, photo) in photos.enumerated() {
-            if cancelled { return }
-            if let original = photo.original, let image = UIImage(contentsOfFile: original.path) {
+            if cancelled { background.end(success: false); return }
+            if let original = photo.original {
                 let recipe = recipe, folder = folder, origin = photo.origin
                 let focus = centres(for: photo)
-                let url = await Task.detached(priority: .userInitiated) { () -> URL? in
-                    autoreleasepool {
-                        guard let cg = image.cgImage else { return nil }
-                        let result = AutoEditor.edit(cg, recipe: recipe, focusCentres: focus)
-                        guard let out = PhotoEditor.context.createCGImage(result.image, from: result.image.extent, format: .RGBA8,
-                                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
-                        return PhotoExport.write(out, origin: origin, to: folder, name: String(format: "MyTune-%02d", index + 1))
-                    }
-                }.value
+                var url: URL?
+                for attempt in 0..<3 {
+                    let epoch = background.epoch
+                    if attempt == 2 { await background.waitForForeground() }
+                    url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                        autoreleasepool {
+                            guard let image = UIImage(contentsOfFile: original.path), let cg = image.cgImage else { return nil }
+                            let result = AutoEditor.edit(cg, recipe: recipe, focusCentres: focus)
+                            guard let out = PhotoEditor.context.createCGImage(result.image, from: result.image.extent, format: .RGBA8,
+                                                                              colorSpace: CGColorSpace(name: CGColorSpace.displayP3)),
+                                  Self.looksLikePhoto(out, original: cg) else { return nil }
+                            return PhotoExport.write(out, origin: origin, to: folder, name: String(format: "MyTune-%02d", index + 1))
+                        }
+                    }.value
+                    if url != nil && epoch == background.epoch { break }
+                    // Rendered while the app went away or came back (or the render failed): once more.
+                    if let url { try? FileManager.default.removeItem(at: url) }
+                    url = nil
+                    Diag.log("Batch: photo \(index + 1) redone (attempt \(attempt + 2))")
+                }
                 if let url {
                     photo.edited = url
                     photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
+                } else {
+                    allDone = false
                 }
             }
             progress = index + 1
+            background.progress(done: index + 1)
         }
+        background.end(success: allDone)
         phase = .done
         Haptics.done()
+    }
+
+    /// A safety check for a render cut off by iOS: the result must still look like the photo
+    /// (not black, empty or a different picture). Compares 16 × 16 averages.
+    nonisolated private static func looksLikePhoto(_ edited: CGImage, original: CGImage) -> Bool {
+        func tiny(_ image: CGImage) -> [UInt8]? {
+            var pixels = [UInt8](repeating: 0, count: 16 * 16 * 4)
+            guard let ctx = CGContext(data: &pixels, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            return pixels
+        }
+        guard let a = tiny(edited), let b = tiny(original) else { return false }
+        var sum = 0
+        for i in 0..<(16 * 16) { for c in 0..<3 { sum += abs(Int(a[i * 4 + c]) - Int(b[i * 4 + c])) } }
+        return Double(sum) / Double(16 * 16 * 3) < 40
     }
 
     private func openFineTune(_ photo: Photo) {
