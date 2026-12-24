@@ -778,13 +778,15 @@ final class EditSession: ObservableObject, Identifiable {
     private func renderSharp(generation wanted: Int) async {
         guard let analysis else { return }
         let recipe = recipe, source = erasedSource ?? previewSource, smooth = smoothStrokes, plate = cleanPlate, pushes = pushes
-        let (image, limited) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool) in
+        let (image, limited, ease) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Bool, Double) in
             autoreleasepool {
+                PersonLayer.lastEase = 1
                 let image = PhotoEditor.makeUIImage(PhotoEditor.render(source, analysis: analysis, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate))
-                return (image, Warper.lastLimited)
+                return (image, Warper.lastLimited, PersonLayer.lastEase)
             }
         }.value
         guard let image, wanted >= self.shownGeneration else { return }
+        sharpEase = (wanted, ease)
         if limited { appliedNote = "Shape edits toned down on this photo to keep the background clean" }
         preview = image
         shownGeneration = wanted
@@ -817,8 +819,12 @@ final class EditSession: ObservableObject, Identifiable {
         }
     }
 
+    /// How much slimming the sharp preview kept, and for which state: the full-size photo uses the same.
+    private var sharpEase: (generation: Int, ease: Double)?
+
     func renderFullSizeImage(maxSide: CGFloat? = nil, cropped: Bool = true) async -> CGImage? {
         let recipe = recipe, crop = cropped ? crop : CropSettings(), smooth = smoothStrokes, pushes = pushes
+        let ease = sharpEase.flatMap { $0.generation == generation ? $0.ease : nil }
         guard let analysis, var source = CIImage(image: original) else { return nil }
         if let maxSide, max(source.extent.width, source.extent.height) > maxSide {
             let k = maxSide / max(source.extent.width, source.extent.height)
@@ -834,7 +840,9 @@ final class EditSession: ObservableObject, Identifiable {
                 let full = analysis.scaled(by: factor)
                 var photo = base
                 if let erased { photo = PhotoEditor.upscaledErase(original: base, preview: preview, erased: erased) }
-                let edited = PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate)
+                let edited = PersonLayer.withEase(ease) {
+                    PhotoEditor.render(photo, analysis: full, recipe: recipe, smoothStrokes: smooth, pushes: pushes, cleanPlate: plate)
+                }
                 let out = crop.apply(to: edited)
                 return PhotoEditor.context.createCGImage(out, from: out.extent, format: .RGBA8,
                                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3))

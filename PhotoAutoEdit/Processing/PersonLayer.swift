@@ -428,6 +428,35 @@ enum PersonLayer {
         set { Thread.current.threadDictionary["MyTune.lastEase"] = newValue }
     }
 
+    /// Set while rendering the full-size photo: how much of the slimming the preview's quality check
+    /// kept. The same decision is used again (so the photo looks exactly like the preview), and the
+    /// check isn't repeated on the big photo (it took most of the time there).
+    static var forcedEase: Double? {
+        get { Thread.current.threadDictionary["MyTune.forcedEase"] as? Double }
+        set { Thread.current.threadDictionary["MyTune.forcedEase"] = newValue }
+    }
+
+    /// Runs `body` with the preview's slimming decision.
+    static func withEase<T>(_ ease: Double?, _ body: () -> T) -> T {
+        let old = forcedEase
+        forcedEase = ease
+        defer { forcedEase = old }
+        return body()
+    }
+
+    private static func gentler(_ plan: WarpPlan, _ k: CGFloat) -> WarpPlan {
+        var gentler = plan
+        gentler.ops = k == 0 ? [] : plan.ops.map { op in
+            var o = op
+            switch op.kind {
+            case .push(let d, let shift): o.kind = .push(direction: d, shift: shift * k)
+            case .magnify(let st): o.kind = .magnify(strength: st * k)
+            }
+            return o
+        }
+        return gentler
+    }
+
     /// Above this the filled strip beside a slimmer outline can be seen (a seam, a band, a blob).
     static let seamLimit = 4.0
 
@@ -435,6 +464,18 @@ enum PersonLayer {
     /// invisibly on this photo, the slimming is made gentler (down to a third) until it can.
     /// Nothing in the background may look broken, at full size or on a phone.
     static func apply(_ plan: WarpPlan, to image: CIImage, plate: CIImage, mask bitmap: MaskBitmap, others: CIImage? = nil) -> CIImage {
+        if let ease = forcedEase {
+            lastEase = ease
+            let k = CGFloat(ease)
+            let pushes = plan.ops.contains(where: { if case .push = $0.kind { return true } else { return false } })
+            let used = k >= 0.999 || !pushes ? plan : gentler(plan, k)
+            if used.isEmpty {
+                lastSeam = 0
+                lastMovedMask = bitmap.ciImage.transformed(by: CGAffineTransform(translationX: image.extent.minX, y: image.extent.minY)).cropped(to: image.extent)
+                return image
+            }
+            return applyOnce(used, to: image, plate: plate, mask: bitmap, others: others)
+        }
         var result = applyOnce(plan, to: image, plate: plate, mask: bitmap, others: others)
         var seen = lastSeam
         var k: CGFloat = 1
@@ -442,15 +483,7 @@ enum PersonLayer {
         while ProcessInfo.processInfo.environment["NOEASE"] == nil && seen > seamLimit && k > 0 && plan.ops.contains(where: { if case .push = $0.kind { return true } else { return false } }) {
             k = k > 0.25 ? k * 0.6 : 0   // 60 %, 36 %, 22 %, then no slimming at all on this photo
             lastEase = Double(k)
-            var gentler = plan
-            gentler.ops = k == 0 ? [] : plan.ops.map { op in
-                var o = op
-                switch op.kind {
-                case .push(let d, let shift): o.kind = .push(direction: d, shift: shift * k)
-                case .magnify(let st): o.kind = .magnify(strength: st * k)
-                }
-                return o
-            }
+            let gentler = gentler(plan, k)
             if gentler.isEmpty {
                 // No slimming at all on this photo: the person stays exactly where they were.
                 lastSeam = 0
@@ -599,7 +632,7 @@ enum PersonLayer {
         let layered = movedPerson.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background,
                                                                                  kCIInputMaskImageKey: keep])
             .cropped(to: extent)
-        lastSeam = seam(in: layered, original: image, clean: matched.cropped(to: extent).applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.007)]).cropped(to: extent)]).cropped(to: extent), strip: gone, opened: goneRaw, person: personNow, area: plan.ops.reduce(CGRect.null) { $0.union($1.bounds) }
+        lastSeam = forcedEase != nil ? 0 : seam(in: layered, original: image, clean: matched.cropped(to: extent).applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: max(1, side * 0.007)]).cropped(to: extent)]).cropped(to: extent), strip: gone, opened: goneRaw, person: personNow, area: plan.ops.reduce(CGRect.null) { $0.union($1.bounds) }
             .offsetBy(dx: extent.minX, dy: extent.minY).insetBy(dx: -side * 0.01, dy: -side * 0.01).intersection(extent))
         // Nothing can change beyond where the moves reach: there the photo stays exactly as it was.
         var reach = CGRect.null

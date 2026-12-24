@@ -93,7 +93,16 @@ enum OneStep {
                 // (In the extension the AI model isn't there, so this is the patch fill.)
                 plate = PersonLayer.cleanPlate(CIImage(cgImage: preview), analysis: analysis, neural: false)
             }
-            let edited = PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
+            // The slimming's quality check on the small copy, then the full photo with that decision.
+            var ease: Double?
+            if plate != nil {
+                PersonLayer.lastEase = 1
+                _ = PhotoEditor.render(CIImage(cgImage: preview), analysis: analysis, recipe: tuned, cleanPlate: plate)
+                ease = PersonLayer.lastEase
+            }
+            let edited = PersonLayer.withEase(ease) {
+                PhotoEditor.render(full, analysis: analysis.scaled(by: 1 / small), recipe: tuned, cleanPlate: plate)
+            }
             guard let out = PhotoEditor.context.createCGImage(edited, from: full.extent, format: .RGBA8,
                                                               colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) else { return nil }
             if Bundle.main.bundleIdentifier?.hasSuffix(".edit") == true || Bundle.main.bundleIdentifier?.hasSuffix(".share") == true {

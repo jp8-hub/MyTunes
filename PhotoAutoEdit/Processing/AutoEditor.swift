@@ -47,7 +47,16 @@ enum AutoEditor {
         // The person as their own layer: only computed when there are shape edits for them.
         let plate = Reshaper.plan(for: analysis, recipe: recipe).isEmpty ? nil : PersonLayer.cleanPlate(erasedPreview, analysis: analysis)
         let full = analysis.scaled(by: source.extent.width / max(preview.extent.width, 1))
-        return Result(image: PhotoEditor.render(photo, analysis: full, recipe: recipe, cleanPlate: plate), recipe: recipe)
+        // The quality check for the slimming on the 1600 px copy, as the editor's preview does it;
+        // the full-size photo then gets exactly that (and is many times faster).
+        var ease: Double?
+        if plate != nil {
+            PersonLayer.lastEase = 1
+            _ = PhotoEditor.render(erasedPreview, analysis: analysis, recipe: recipe, cleanPlate: plate)
+            ease = PersonLayer.lastEase
+        }
+        let image = PersonLayer.withEase(ease) { PhotoEditor.render(photo, analysis: full, recipe: recipe, cleanPlate: plate) }
+        return Result(image: image, recipe: recipe)
     }
 
     /// Writes the image as a JPEG file.
