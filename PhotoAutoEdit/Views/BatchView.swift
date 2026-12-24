@@ -261,9 +261,9 @@ struct BatchView: View {
     }
 
     /// A square photo thumbnail with a soft ring around the user's face.
-    private func thumbnail(_ image: UIImage?, marker: FoundFace?, size: CGFloat) -> some View {
+    private func thumbnail(_ image: UIImage?, marker: FoundFace?, size: CGFloat, height: CGFloat? = nil) -> some View {
         Color.secondary.opacity(0.15)
-            .frame(width: size, height: size)
+            .frame(width: size, height: height ?? size)
             .overlay {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
@@ -349,7 +349,7 @@ struct BatchView: View {
                 GeometryReader { geo in
                     ZStack {
                         if let shown {
-                            thumbnail(shown, marker: phase == .done && comparing != photo.id ? marker : nil, size: geo.size.width)
+                            thumbnail(shown, marker: phase == .done && comparing != photo.id ? marker : nil, size: geo.size.width, height: geo.size.height)
                         } else if phase == .done {
                             Theme.soft.overlay { Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.blush) }
                         } else {
@@ -403,7 +403,7 @@ struct BatchView: View {
                             }
                     }
                 }
-                .simultaneousGesture(TapGesture().onEnded {
+                .onTapGesture {
                     if var targets = applyTargets, let offer {
                         guard photo.id != offer.from else { return }
                         if targets.contains(photo.id) { targets.remove(photo.id) } else { targets.insert(photo.id) }
@@ -413,7 +413,7 @@ struct BatchView: View {
                     }
                     guard phase == .done, photo.original != nil, comparing == nil else { return }
                     openFineTune(photo)
-                })
+                }
             }
         }
     }
@@ -423,7 +423,7 @@ struct BatchView: View {
             HStack(spacing: Theme.Space.m) {
                 IconTile(symbol: "checkmark", size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(files.count) photo\(files.count == 1 ? "" : "s") tuned").font(Theme.Font.title).foregroundStyle(Theme.ink)
+                    Text("\(photos.compactMap(\.edited).count) photo\(photos.compactMap(\.edited).count == 1 ? "" : "s") tuned").font(Theme.Font.title).foregroundStyle(Theme.ink)
                     Text("Edited with your MyTune").font(.footnote).foregroundStyle(Theme.muted)
                 }
             }
@@ -445,7 +445,7 @@ struct BatchView: View {
                 .buttonStyle(PrimaryButtonStyle()).disabled(isSaving)
                 .padding(.top, Theme.Space.s)
                 Button { shareFiles = files } label: {
-                    Label("Share all", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+                    Label(files.count == photos.compactMap(\.edited).count ? "Share all" : "Share \(files.count)", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
             }
