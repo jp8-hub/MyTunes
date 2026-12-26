@@ -785,7 +785,8 @@ enum SelfTest {
             s.isQuiet = true
             sessions.append(s)
         }
-        var peak = footprintMB()
+        let start = footprintMB()
+        var peak = start
         let t = Date()
         var rendered = 0
         for round in 0..<5 {
@@ -800,7 +801,24 @@ enum SelfTest {
         }
         let each = -t.timeIntervalSinceNow / Double(max(1, rendered))
         record("apply to all: \(sessions.count) photos x 5", rendered == sessions.count * 5 && peak < 2200,
-               String(format: "%d of %d rendered, %.1f s per photo, peak memory %.0f MB", rendered, sessions.count * 5, each, peak))
+               String(format: "%d of %d rendered, %.1f s per photo, peak memory %.0f MB (%.0f MB more than before)", rendered, sessions.count * 5, each, peak, peak - start))
+        sessions.removeAll()
+        // A photo "apply to all" changed and that was never opened: it opens with those changes
+        // (it used to open with the first recipe, so the change seemed lost).
+        if let url = Bundle.main.url(forResource: "selftest-portrait.jpg", withExtension: nil), let data = try? Data(contentsOf: url),
+           let image = UIImage(data: data) {
+            var applied = recipe(nil, 0)
+            applied[.waist] = FeatureSetting(enabled: true, amount: -0.6)
+            applied[.eyeSize] = FeatureSetting(enabled: true, amount: 0.4)
+            let base = applied[.exposure].amount
+            let s = EditSession(image: image.resized(maxSide: 4096), recipe: applied, lightShift: [.exposure: 0.2])
+            _ = await wait(timeout: 60) { !s.isAnalyzing }
+            let kept = abs(s.recipe[.waist].amount + 0.6) < 0.01 && abs(s.recipe[.eyeSize].amount - 0.4) < 0.01
+            let shifted = abs(s.recipe[.exposure].amount - min(1, base + 0.2)) < 0.01
+            record("applied photo opens with its changes", kept && shifted,
+                   String(format: "waist %.2f (want -0.60), eyes %.2f (want 0.40), light %+.2f (want %+.2f)",
+                          s.recipe[.waist].amount, s.recipe[.eyeSize].amount, s.recipe[.exposure].amount, min(1, base + 0.2)))
+        }
     }
 
     private static func testSession(_ name: String, image: UIImage) async {
@@ -828,15 +846,15 @@ enum SelfTest {
         }
         // A slider dragged like a finger (a step every 1/30 s): how fast the live picture follows.
         for feature in [EditFeature.waist, .arms, .faceWidth] where session.available.contains(feature) {
-            let startCount = session.draftTimes.count
+            let startCount = session.draftCount
             let t0 = Date()
             for step in 1...30 {
                 session.recipe[feature] = FeatureSetting(enabled: true, amount: -Double(step) / 30)
                 try? await Task.sleep(nanoseconds: 33_000_000)
             }
-            let shown = session.draftTimes.count - startCount
+            let shown = session.draftCount - startCount
             let fps = Double(shown) / max(0.001, -t0.timeIntervalSinceNow)
-            let times = Array(session.draftTimes.suffix(max(1, shown))).sorted()
+            let times = Array(session.draftTimes.suffix(min(40, max(1, shown)))).sorted()
             let median = times.isEmpty ? -1 : times[times.count / 2]
             record("\(name) live drag \(feature.rawValue)", fps >= 8 && median < 130,
                    String(format: "%d pictures while dragging (%.1f per s), median %.0f ms", shown, fps, median))

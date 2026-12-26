@@ -46,6 +46,8 @@ struct BatchView: View {
         var keep = true
         /// The fine-tuned edits, once the user opened it in the editor.
         var session: EditSession?
+        /// What "apply to all" rendered this photo with (before it was opened in the editor).
+        var applied: (recipe: EditRecipe, shift: [EditFeature: Double])?
     }
 
     /// One person, seen in one or more photos.
@@ -578,6 +580,7 @@ struct BatchView: View {
                 }.value
                 if let url {
                     if let old = photo.edited, old != url { try? FileManager.default.removeItem(at: old) }
+                    photo.applied = (newRecipe, totalShift)
                     photo.edited = url
                     photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
                 }
@@ -704,9 +707,11 @@ struct BatchView: View {
                 let recipe = recipe, folder = folder, origin = photo.origin
                 let focus = centres(for: photo)
                 var url: URL?
-                for attempt in 0..<3 {
+                let started = Date()
+                for attempt in 0..<4 {
                     let epoch = background.epoch
-                    if attempt == 2 { await background.waitForForeground() }
+                    // Keeps going in the background; only a photo that failed three times waits for the app.
+                    if attempt == 3 { await background.waitForForeground() }
                     url = await Task.detached(priority: .userInitiated) { () -> URL? in
                         autoreleasepool {
                             guard let image = UIImage(contentsOfFile: original.path), let cg = image.cgImage else { return nil }
@@ -723,6 +728,8 @@ struct BatchView: View {
                     url = nil
                     Diag.log("Batch: photo \(index + 1) redone (attempt \(attempt + 2))")
                 }
+                Diag.log(String(format: "Batch: photo %d %@ in %.1f s%@", index + 1, url == nil ? "failed" : "done",
+                                -started.timeIntervalSinceNow, background.isInBackground ? " (in the background)" : ""))
                 if let url {
                     photo.edited = url
                     photo.thumbnail = UIImage(contentsOfFile: url.path)?.resized(maxSide: 360)
@@ -757,7 +764,10 @@ struct BatchView: View {
 
     private func openFineTune(_ photo: Photo) {
         if photo.session == nil, let original = photo.original, let image = UIImage(contentsOfFile: original.path) {
-            photo.session = EditSession(image: image, recipe: recipe, focusCentres: centres(for: photo))
+            // The batch's recipe as it is now: with every change "apply to all" carried over, so the
+            // photo opens the way its tile shows it (it used to open with the first recipe).
+            photo.session = EditSession(image: image, recipe: photo.applied?.recipe ?? recipe, focusCentres: centres(for: photo),
+                                        lightShift: photo.applied?.shift ?? [:])
             photo.session?.origin = photo.origin
             photo.session?.habits = store.habits
         }

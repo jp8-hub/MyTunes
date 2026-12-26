@@ -202,7 +202,7 @@ final class EditSession: ObservableObject, Identifiable {
     private let isAutoEdit: Bool
 
     init(image: UIImage, recipe: EditRecipe, isAutoEdit: Bool = false, focusCentres: [CGPoint]? = nil,
-         restoring: Autosave.State? = nil) {
+         restoring: Autosave.State? = nil, lightShift: [EditFeature: Double] = [:]) {
         self.focusCentres = restoring?.focusCentres ?? focusCentres
         let focusCentres = self.focusCentres
         self.isAutoEdit = isAutoEdit
@@ -260,6 +260,17 @@ final class EditSession: ObservableObject, Identifiable {
                     self.recipe = matched
                     self.isRestoring = false
                 }
+            }
+            // A light change copied from another photo of a batch: added to this photo's own light,
+            // exactly as the batch's "apply to all" rendered it.
+            if restoring == nil, !lightShift.isEmpty {
+                var shifted = self.recipe
+                for (feature, shift) in lightShift {
+                    shifted[feature] = FeatureSetting(enabled: true, amount: min(1, max(-1, shifted[feature].amount + shift)), option: shifted[feature].option)
+                }
+                self.isRestoring = true
+                self.recipe = shifted
+                self.isRestoring = false
             }
             if let restoring {
                 self.autoRecipe = restoring.autoRecipe
@@ -752,6 +763,7 @@ final class EditSession: ObservableObject, Identifiable {
     private var draftLongSide: CGFloat = 1200
     /// How long the last drafts took (ms), for the self-test on the phone.
     private(set) var draftTimes: [Double] = []
+    private(set) var draftCount = 0
 
     private func makeDraft() {
         guard let analysis else { draft = nil; return }
@@ -799,6 +811,7 @@ final class EditSession: ObservableObject, Identifiable {
                 self.shownIsSharp = false
             }
             self.isDrafting = false
+            self.draftCount += 1
             self.draftTimes.append(Date().timeIntervalSince(started) * 1000)
             if self.draftTimes.count > 40 { self.draftTimes.removeFirst() }
             Diag.log(String(format: "draft %.0f ms at %.0f px", Date().timeIntervalSince(started) * 1000, self.draftLongSide))

@@ -289,8 +289,13 @@ enum Warper {
         // About one mask pixel, in photo pixels: how far the AI outline can be off.
         let edgeSlack: Float = mask.map { max(2, Float(w) / Float(max($0.width, 1)) * 1.5) } ?? 2
         source.pixels.withUnsafeBufferPointer { src in
-            output.pixels.withUnsafeMutableBufferPointer { dst in
-                for y in 0..<rh {
+            output.pixels.withUnsafeMutableBufferPointer { dstBuffer in
+                // Rows in parallel bands: every output pixel is written by one band only (it reads the
+                // untouched source), so the result is the same, on all of the phone's cores.
+                nonisolated(unsafe) let dst = dstBuffer
+                let bands = max(1, min(rh / 32, ProcessInfo.processInfo.activeProcessorCount * 2))
+                DispatchQueue.concurrentPerform(iterations: bands) { band in
+                for y in (rh * band / bands)..<(rh * (band + 1) / bands) {
                     for x in 0..<rw {
                         let i = y * rw + x
                         let gxf = Float(rx + x), gyf = Float(ry + y)
@@ -370,6 +375,7 @@ enum Warper {
                         dst[o + 2] = UInt8(min(255, person[2] * a + bg.2 * (1 - a) + 0.5))
                         dst[o + 3] = UInt8(min(255, person[3] * a + bg.3 * (1 - a) + 0.5))
                     }
+                }
                 }
             }
         }

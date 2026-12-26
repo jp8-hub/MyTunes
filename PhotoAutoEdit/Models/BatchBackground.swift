@@ -36,7 +36,10 @@ final class BatchBackground {
     }
 
     private func moved(toBackground: Bool) {
-        epoch += 1
+        // Only leaving can cut a render off (the graphics chip is taken away mid-photo); a photo
+        // rendered on the processor in the background stays good when the user comes back, and
+        // used to be thrown away and started over then.
+        if toBackground { epoch += 1 }
         isInBackground = toBackground
         PhotoEditor.useCPU = toBackground
         Diag.log("Batch: app \(toBackground ? "in the background, rendering on the processor" : "back in front")")
